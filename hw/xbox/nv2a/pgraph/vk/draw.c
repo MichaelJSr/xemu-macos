@@ -1525,15 +1525,15 @@ static void pgraph_vk_get_raster_state(PGRAPHState *pg, RasterState *rs)
         nv2a_vk_bounds_check(cull_face < ARRAY_SIZE(pgraph_cull_face_vk_map));
         rs->cull_mode = pgraph_cull_face_vk_map[cull_face];
     }
-    uint32_t polygon_mode =
-        GET_MASK(setupraster, NV_PGRAPH_SETUPRASTER_FRONTFACEMODE);
-    rs->depth_bias_enable =
-        (polygon_mode == NV_PGRAPH_SETUPRASTER_FRONTFACEMODE_FILL &&
-         (setupraster & NV_PGRAPH_SETUPRASTER_POFFSETFILLENABLE)) ||
-        (polygon_mode == NV_PGRAPH_SETUPRASTER_FRONTFACEMODE_LINE &&
-         (setupraster & NV_PGRAPH_SETUPRASTER_POFFSETLINEENABLE)) ||
-        (polygon_mode == NV_PGRAPH_SETUPRASTER_FRONTFACEMODE_POINT &&
-         (setupraster & NV_PGRAPH_SETUPRASTER_POFFSETPOINTENABLE));
+    /*
+     * No rasterizer depth bias, as upstream: the fragment shader applies
+     * the polygon offset (depthOffset, depthFactor) in guest depth units,
+     * and a raw NV2A bias on top of it, scaled for the host's float depth
+     * buffer, offset every biased draw twice (nxdk Depth_Clamp: 22 of 40
+     * against upstream's 40). The field stays so the key layout and the
+     * prewarm manifests don't move.
+     */
+    rs->depth_bias_enable = VK_FALSE;
 
     uint32_t control_0 = pgraph_reg_r(pg, NV_PGRAPH_CONTROL_0);
     if (control_0 & NV_PGRAPH_CONTROL_0_ZENABLE) {
