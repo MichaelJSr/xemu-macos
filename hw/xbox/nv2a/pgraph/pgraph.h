@@ -412,6 +412,22 @@ static inline void pgraph_mark_uniforms_dirty(PGRAPHState *pg)
     pg->shader_uniform_inputs_dirty = true;
 }
 
+/*
+ * The bound surface size feeds the surfaceSize, surfaceScale and clip
+ * uniforms and is no register, so a change marks them (a surface switch
+ * that wrote no viewport constant kept the old values behind the skip gate).
+ */
+static inline void pgraph_set_surface_binding_dim(PGRAPHState *pg, int width,
+                                                  int height)
+{
+    if (pg->surface_binding_dim.width != width ||
+        pg->surface_binding_dim.height != height) {
+        pg->surface_binding_dim.width = width;
+        pg->surface_binding_dim.height = height;
+        pgraph_mark_uniforms_dirty(pg);
+    }
+}
+
 static inline void pgraph_reg_w(PGRAPHState *pg, unsigned int r, uint32_t v)
 {
     assert(r % 4 == 0);

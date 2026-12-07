@@ -1625,8 +1625,13 @@ DEF_METHOD(NV097, SET_SURFACE_FORMAT)
         GET_MASK(parameter, NV097_SET_SURFACE_FORMAT_COLOR);
     pg->surface_shape.zeta_format =
         GET_MASK(parameter, NV097_SET_SURFACE_FORMAT_ZETA);
-    pg->surface_shape.anti_aliasing =
+    unsigned int anti_aliasing =
         GET_MASK(parameter, NV097_SET_SURFACE_FORMAT_ANTI_ALIASING);
+    if (anti_aliasing != pg->surface_shape.anti_aliasing) {
+        /* feeds the clip region and surface scale uniforms */
+        pgraph_mark_uniforms_dirty(pg);
+    }
+    pg->surface_shape.anti_aliasing = anti_aliasing;
     pg->surface_shape.log_width =
         GET_MASK(parameter, NV097_SET_SURFACE_FORMAT_WIDTH);
     pg->surface_shape.log_height =

@@ -2552,8 +2552,8 @@ static void update_surface_part(NV2AState *d, bool upload, bool color)
             }
 
             if (is_compatible) {
-                pg->surface_binding_dim.width = surface->width;
-                pg->surface_binding_dim.height = surface->height;
+                pgraph_set_surface_binding_dim(pg, surface->width,
+                                               surface->height);
                 r->cached_scaled_binding_dim_valid = false;
                 surface->upload_pending |= mem_dirty;
                 pg->surface_zeta.buffer_dirty |= color;
@@ -2643,8 +2643,7 @@ static void update_surface_part(NV2AState *d, bool upload, bool color)
             set_surface_label(pg, surface);
             surface_put(d, surface);
 
-            pg->surface_binding_dim.width = target.width;
-            pg->surface_binding_dim.height = target.height;
+            pgraph_set_surface_binding_dim(pg, target.width, target.height);
             r->cached_scaled_binding_dim_valid = false;
 
             if (color && r->zeta_binding &&

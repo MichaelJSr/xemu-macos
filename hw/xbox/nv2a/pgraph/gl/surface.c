@@ -1297,8 +1297,8 @@ static void update_surface_part(NV2AState *d, bool upload, bool color)
             }
 
             if (is_compatible) {
-                pg->surface_binding_dim.width = found->width;
-                pg->surface_binding_dim.height = found->height;
+                pgraph_set_surface_binding_dim(pg, found->width,
+                                               found->height);
                 found->upload_pending |= mem_dirty;
                 pg->surface_zeta.buffer_dirty |= color;
                 should_create = false;
@@ -1332,8 +1332,7 @@ static void update_surface_part(NV2AState *d, bool upload, bool color)
                          NULL);
             found = surface_put(d, entry.vram_addr, &entry);
 
-            pg->surface_binding_dim.width = entry.width;
-            pg->surface_binding_dim.height = entry.height;
+            pgraph_set_surface_binding_dim(pg, entry.width, entry.height);
 
             if (color && r->zeta_binding && (r->zeta_binding->width != entry.width || r->zeta_binding->height != entry.height)) {
                 pg->surface_zeta.buffer_dirty = true;
