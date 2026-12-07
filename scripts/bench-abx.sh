@@ -57,7 +57,7 @@
 #                      each cloned bundle, so its shader and pipeline caches
 #                      start cold at batch start: per arm with two bundles
 #                      (use it whenever the arms differ in glslang or
-#                      MoltenVK: a shared pipeline_cache.bin is rejected and
+#                      MoltenVK: a shared pipeline cache is rejected and
 #                      rewritten on every arm switch), one cache both arms
 #                      share with one bundle (the shader compiler or pipeline
 #                      creation under test). XEMU_BENCH_ISOLATE_CACHES=1

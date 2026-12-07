@@ -167,7 +167,8 @@ and `xemu: state loaded` after every `loadvm` or incoming migration; see
 [Events](#events).
 
 `XEMU_BASE_PATH=<dir>` moves the data folder (created if missing; ahead of
-portable mode): `spirv_cache_v*/`, `pipeline_cache.bin`, the
+portable mode): `spirv_cache_v*/`, `pipeline_cache-moltenvk.bin` (macOS;
+`pipeline_cache.bin` elsewhere), the
 `vk_prewarm-*.bin` pipeline list, and `xemu.toml` and `eeprom.bin` unless
 `-config_path` or `eeprom_path` names them. Unset, it is the portable folder
 or the SDL pref dir (`~/Library/Application Support/xemu/xemu/` on macOS);

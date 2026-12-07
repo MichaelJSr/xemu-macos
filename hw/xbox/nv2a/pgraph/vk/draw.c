@@ -511,8 +511,18 @@ static bool pipeline_cache_entry_compare(Lru *lru, LruNode *node,
 /*
  * One file per driver: each rejects the other's blob (its header carries
  * the driver's pipelineCacheUUID), so a shared file would go cold at every
- * switch or fallback. MoltenVK keeps the name it always had.
+ * switch or fallback.
+ *
+ * MoltenVK on Apple moved from pipeline_cache.bin to
+ * pipeline_cache-moltenvk.bin when it left fast math (v0.16.7): it
+ * recompiles every library a loaded cache holds in vkCreatePipelineCache,
+ * before the guest boots, and the old file's libraries, compiled with
+ * fast math, all missed Metal's compiled-shader cache under safe math
+ * (about a minute for a 20 MB file). The new generators changed most of
+ * them anyway. init_pipeline_cache drops the old file.
  */
+#define LEGACY_MOLTENVK_PIPELINE_CACHE "pipeline_cache.bin"
+
 static char *get_pipeline_cache_path(PGRAPHVkState *r)
 {
     const char *base = xemu_settings_get_base_path();
@@ -520,8 +530,11 @@ static char *get_pipeline_cache_path(PGRAPHVkState *r)
     if (r->driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP) {
         return g_strdup_printf("%spipeline_cache-kosmickrisp.bin", base);
     }
+    if (r->driver_id == VK_DRIVER_ID_MOLTENVK) {
+        return g_strdup_printf("%spipeline_cache-moltenvk.bin", base);
+    }
 #endif
-    return g_strdup_printf("%spipeline_cache.bin", base);
+    return g_strdup_printf("%s%s", base, LEGACY_MOLTENVK_PIPELINE_CACHE);
 }
 
 static void load_pipeline_cache_from_disk(PGRAPHVkState *r, void **data,
@@ -847,6 +860,14 @@ static void init_pipeline_cache(PGRAPHState *pg)
     PGRAPHVkState *r = pg->vk_renderer_state;
 
     sweep_stale_pipeline_cache_temp_files();
+#ifdef __APPLE__
+    if (r->driver_id == VK_DRIVER_ID_MOLTENVK) {
+        g_autofree char *legacy = g_strdup_printf(
+            "%s%s", xemu_settings_get_base_path(),
+            LEGACY_MOLTENVK_PIPELINE_CACHE);
+        g_unlink(legacy);
+    }
+#endif
 
     void *cache_data = NULL;
     size_t cache_size = 0;

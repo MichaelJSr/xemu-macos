@@ -539,7 +539,8 @@ are owed**.
   the spatial index, and torn-snapshot binds keep it. Dirty-check +
   hash ~2.1x faster (0.6-1.6 ms/flip).
 - **VkPipelineCache persisted across runs.** `<base>pipeline_cache.bin`
-  (`pipeline_cache-kosmickrisp.bin` under KosmicKrisp) was saved only
+  (`pipeline_cache-moltenvk.bin` on Apple since v0.16.7,
+  `pipeline_cache-kosmickrisp.bin` under KosmicKrisp) was saved only
   in `pgraph_destroy()`, which a normal quit never reaches. Now flushed
   at flips (write-then-rename): worst pipeline create 164 ms cold → ≤ 4
   ms warm.

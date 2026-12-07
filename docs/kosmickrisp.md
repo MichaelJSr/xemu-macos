@@ -29,7 +29,7 @@ full `nv2a_vk_driver_desc()` as its `Vulkan:` line.
 |---|---|
 | Acceptance | KK must show copy-present (`VK_EXT_external_memory_metal`, `vkGetMemoryMetalHandleEXT`, timeline semaphores, a 64x1 MTLHeap-exported buffer with a linear BGRA texture) and every surface and texture format (`pgraph_vk_formats_supported`), or xemu falls back to MoltenVK in the same launch |
 | Copy-present | Without `VK_EXT_metal_objects` (stock KK), frames reach Metal through a buffer exported as an MTLHeap, plus a forwarder thread that turns compositor timeline values into an xemu-owned MTLSharedEvent |
-| Per-driver pipeline caches | MoltenVK keeps `pipeline_cache.bin`; KK writes `pipeline_cache-kosmickrisp.bin`. KK has no Mesa disk cache (`MESA_SHADER_CACHE_DIR` does nothing) |
+| Per-driver pipeline caches | MoltenVK writes `pipeline_cache-moltenvk.bin` (`pipeline_cache.bin` until v0.16.6, compiled under fast math; deleted at init); KK writes `pipeline_cache-kosmickrisp.bin`. KK has no Mesa disk cache (`MESA_SHADER_CACHE_DIR` does nothing) |
 | CPU triangle fans, every Apple driver | Guest fans go out as CPU-built triangle lists: KK's GPU unroll split the render pass and mangled Azurik's HUD gauges, and MoltenVK's conversion restarted it per fan draw (heavy-f1: 101 Metal encoders a flip instead of 38) |
 | By driver ID | `volkLoadDevice()` off MoltenVK (KK hands out device trampolines); the visibility primer query and the Apple surface-upload fast path on MoltenVK only |
 
