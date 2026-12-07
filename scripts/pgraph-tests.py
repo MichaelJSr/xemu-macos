@@ -61,8 +61,9 @@ compare grades RUN (a run dir or a suite root) against the goldens per
 image on RGB (the tests' alpha is not displayed): px_any, px_gt2/16/64
 (pixels whose largest channel delta exceeds 0/2/16/64), mad, max, psnr.
 SAME: px_any 0; CLOSE: px_gt16 at most 0.1% of the image (307 px at
-640x480); else DIFF (SIZE, NOGOLD). It prints SAME+CLOSE/n per suite and
-arm (--vs: another run, or upstream's results from setup --upstream), the
+640x480); else DIFF (SIZE, NOGOLD; BAD: a PNG the upload cut short).
+It prints SAME+CLOSE/n per suite and arm (--vs: another run, or
+upstream's results from setup --upstream), the
 tallies, per suite the images DIFF in RUN but SAME or CLOSE in the other
 arm (worse) and the reverse (better), and the --top largest DIFFs.
 Upstream's own perceptualdiff marks over half its images as differing
@@ -466,13 +467,18 @@ def compare(a, m):
     from PIL import Image
 
     def load(p):
-        with Image.open(p) as im:
-            return np.asarray(im.convert('RGB'), dtype=np.int16)
+        try:
+            with Image.open(p) as im:
+                return np.asarray(im.convert('RGB'), dtype=np.int16)
+        except (OSError, ValueError):  # a PNG the FTP upload cut short
+            return None
 
     def metrics(pa, pb):
         if not pb:
             return {'verdict': 'NOGOLD'}
         x, y = load(pa), load(pb)
+        if x is None or y is None:
+            return {'verdict': 'BAD'}
         if x.shape != y.shape:
             return {'verdict': 'SIZE'}
         d = np.abs(x - y)
@@ -514,7 +520,7 @@ def compare(a, m):
     def ok(r):
         return r['verdict'] in ('SAME', 'CLOSE')
     w = max([len(k.split('/')[0]) for k in keys] + [26]) + 2
-    cw = max(len(n) for n, _ in arms) + 2
+    cw = max([len(n) for n, _ in arms] + [9]) + 2
     print(f'{"suite (SAME+CLOSE/n vs HW)":{w}}' + ''.join(f'{n:>{cw}}' for n, _ in arms))
     for s in sorted({k.split('/')[0] for k in keys}) + ['TOTAL']:
         line = f'{s:{w}}'
@@ -528,7 +534,10 @@ def compare(a, m):
     if len(arms) == 2:
         (na, _), (nb, _) = arms
         both = [k for k in keys if k in rows[nb]]
-        differ = sum(not np.array_equal(load(pics[na][k]), load(pics[nb][k])) for k in both)
+        differ = 0
+        for k in both:
+            x, y = load(pics[na][k]), load(pics[nb][k])
+            differ += x is None or y is None or not np.array_equal(x, y)
         print(f'{na} vs {nb}: {len(both) - differ} of {len(both)} images identical')
         worse, better = {}, {}
         for k in both:
