@@ -136,6 +136,7 @@ enum NsprofEvent {
     NSPROF_EV_SUPLOAD_COLOR,  /* RAM -> color surface upload */
     NSPROF_EV_SUPLOAD_ZETA,   /* RAM -> zeta surface upload */
     NSPROF_EV_TEXBIND_SKIP,   /* texture bind with clean pages: no rehash */
+    NSPROF_EV_TEXBIND_EDGE_HASH, /* bind skip test hashed a boundary page */
     NSPROF_EV_VTX_EXACT_SKIP, /* byte-identical vertex conflict, finish skipped */
     NSPROF_EV_VTX_WAIT_SKIP,  /* vertex copy: no pending draw reads a change */
     NSPROF_EV_RENDERPASS,     /* vkCmdBeginRenderPass on the main CB */
