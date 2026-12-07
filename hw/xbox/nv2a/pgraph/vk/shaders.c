@@ -670,12 +670,16 @@ void pgraph_vk_bind_shaders(PGRAPHState *pg)
     /*
      * Border emulation follows the bound samplers (bound first, in
      * create_pipeline), so shader and sampler always agree; all zero with
-     * custom border colours.
+     * custom border colours. Only for stages the shader samples (psh
+     * state's `enabled`): a sampler left bound on a stage whose program
+     * is off would split the shader key for no pixel.
      */
     uint8_t border_emu[4];
     for (int i = 0; i < 4; i++) {
-        border_emu[i] = r->sampler_bindings[i] ?
-                            r->sampler_bindings[i]->key.border_emu : 0;
+        border_emu[i] = r->sampler_bindings[i] &&
+                                pgraph_is_texture_stage_active(pg, i) ?
+                            r->sampler_bindings[i]->key.border_emu :
+                            0;
     }
 
     if (!r->shader_binding ||

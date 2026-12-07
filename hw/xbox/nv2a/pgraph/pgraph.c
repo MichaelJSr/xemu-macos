@@ -1693,7 +1693,12 @@ DEF_METHOD(NV097, SET_COMBINER_SPECULAR_FOG_CW1)
 DEF_METHOD(NV097, SET_TEXTURE_ADDRESS)
 {
     int slot = (method - NV097_SET_TEXTURE_ADDRESS) / 64;
-    pgraph_reg_w(pg, NV_PGRAPH_TEXADDRESS0 + slot * 4, parameter);
+    unsigned int reg = NV_PGRAPH_TEXADDRESS0 + slot * 4;
+    /* The sampler (wrap modes, border emulation) is built at a rebind. */
+    if (pgraph_reg_r(pg, reg) != parameter) {
+        pg->texture_dirty[slot] = true;
+    }
+    pgraph_reg_w(pg, reg, parameter);
 }
 
 DEF_METHOD(NV097, SET_CONTROL0)
@@ -3285,7 +3290,13 @@ DEF_METHOD(NV097, SET_TEXTURE_PALETTE)
 DEF_METHOD(NV097, SET_TEXTURE_BORDER_COLOR)
 {
     int slot = (method - NV097_SET_TEXTURE_BORDER_COLOR) / 64;
-    pgraph_reg_w(pg, NV_PGRAPH_BORDERCOLOR0 + slot * 4, parameter);
+    unsigned int reg = NV_PGRAPH_BORDERCOLOR0 + slot * 4;
+    /* The sampler's border (custom, or whether the shader emulates it) is
+     * chosen at a rebind; the colour itself is a uniform. */
+    if (pgraph_reg_r(pg, reg) != parameter) {
+        pg->texture_dirty[slot] = true;
+    }
+    pgraph_reg_w(pg, reg, parameter);
 }
 
 DEF_METHOD(NV097, SET_TEXTURE_SET_BUMP_ENV_MAT)
