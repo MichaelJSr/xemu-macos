@@ -49,7 +49,7 @@ CONFIG=$WORK/xemu.toml; cp $CONFIG_SRC $CONFIG
 # see scripts/harness-config.py.
 PAD_ARGS=(${(f)"$(python3 -I ${0:a:h}/harness-config.py $CONFIG --workdir $WORK --hdd $HDD ${EEPROM:+--eeprom} $EEPROM)"})
 export MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=0 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1
-export MVK_CONFIG_FAST_MATH_ENABLED=1 MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0 MVK_CONFIG_RESUME_LOST_DEVICE=1
+export MVK_CONFIG_FAST_MATH_ENABLED=0 MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0 MVK_CONFIG_RESUME_LOST_DEVICE=1
 
 xemu_bench_cache $APP/Contents/MacOS/xemu 0
 (( XEMU_BENCH_PORTABLE )) && { cp $CONFIG $APP/Contents/Resources/xemu.toml; CONFIG=$APP/Contents/Resources/xemu.toml; }

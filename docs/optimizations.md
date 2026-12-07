@@ -1339,7 +1339,7 @@ upstream before the tag, so shipped 1.4.2 behaves like rc1 there
 | `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS` | `1` | Reduce descriptor binding overhead |
 | `MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS` | `0` | Deferred encoding. Must stay 0: with whole-frame CBs, prefill corrupted streamed textures, enabled the AGX visibility-buffer crash, and measured slower (46.3 vs 48.5 fps) |
 | `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS` | `0` | Async submits |
-| `MVK_CONFIG_FAST_MATH_ENABLED` | `1` | Metal shader fast-math (ALWAYS; driver default is ON_DEMAND) |
+| `MVK_CONFIG_FAST_MATH_ENABLED` | `0` | Never fast math (Safe mode, precise functions). ALWAYS (`1`, set from April to v0.16.6 with no measurement) and the driver's ON_DEMAND default (our SPIR-V requests no float controls) both compile the NV2A shaders fast, which folded RCC(+0) to -2^-64 (Halo 2's HUD), defeated RCP/RCC's round-toward-zero and let two programs give one position different bits |
 | `MVK_CONFIG_RESUME_LOST_DEVICE` | `1` | Ignore transient GPU errors |
 | `MVK_CONFIG_LOG_LEVEL` | `2` | Warnings (driver default is INFO). Under `RESUME_LOST_DEVICE` a failed GPU command buffer is only a warning (`24465976a6`) |
 
