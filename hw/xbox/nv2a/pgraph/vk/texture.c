@@ -2146,7 +2146,9 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
      * a CPU write landing between two binds of the same texture in
      * the same frame: it now takes effect one frame later
      * (render-to-texture content is unaffected — surfaces don't take
-     * this path, nor does a binding last filled from one).
+     * this path, nor does a binding last filled from one, and a surface
+     * written back to RAM or a blit into it marks the bindings over
+     * those bytes possibly_dirty).
      */
     bool content_check_skipped = binding_found && !surface_to_texture &&
                                  !snode->possibly_dirty && !snode->draw_time &&

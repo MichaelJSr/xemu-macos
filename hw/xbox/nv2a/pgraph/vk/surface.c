@@ -956,6 +956,10 @@ static void download_surface(NV2AState *d, SurfaceBinding *surface, bool force)
     memory_region_set_client_dirty(d->vram, surface->vram_addr,
                                    surface->pitch * surface->height,
                                    DIRTY_MEMORY_NV2A);
+    /* A texture bound over these bytes earlier this frame must hash them
+     * again (the once-per-frame bind skip in create_texture). */
+    pgraph_vk_mark_textures_possibly_dirty(d, surface->vram_addr,
+                                           surface->pitch * surface->height);
 
     surface->download_pending = false;
     surface->draw_dirty = false;
