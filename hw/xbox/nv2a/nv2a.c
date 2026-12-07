@@ -809,9 +809,22 @@ static int nv2a_raster_post_load(void *opaque, int version_id)
  * vertex-attr entries are empty), which the next draws read. Only icount
  * saves carry it; loads of other saves reset it (nv2a_post_load).
  */
+static int nv2a_pgraph_methods_pre_save(void *opaque)
+{
+    NV2AState *d = opaque;
+    d->pgraph.material_alpha_vmstate =
+        d->pgraph.ltctxa[NV_IGRAPH_XF_LTCTXA_CM_COL][3];
+    return 0;
+}
+
 static int nv2a_pgraph_methods_post_load(void *opaque, int version_id)
 {
     NV2AState *d = opaque;
+    PGRAPHState *pg = &d->pgraph;
+
+    /* A save from before the move kept the material alpha only here. */
+    pg->ltctxa[NV_IGRAPH_XF_LTCTXA_CM_COL][3] = pg->material_alpha_vmstate;
+    pg->ltctxa_dirty[NV_IGRAPH_XF_LTCTXA_CM_COL] = true;
     d->pgraph_methods_loaded = true;
     return 0;
 }
@@ -844,6 +857,7 @@ static const VMStateDescription vmstate_nv2a_pgraph_methods = {
     .version_id = 1,
     .minimum_version_id = 1,
     .needed = nv2a_raster_needed,
+    .pre_save = nv2a_pgraph_methods_pre_save,
     .post_load = nv2a_pgraph_methods_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT_ARRAY(pgraph.vertex_attributes, NV2AState,
@@ -853,7 +867,9 @@ static const VMStateDescription vmstate_nv2a_pgraph_methods = {
         VMSTATE_UINT32(pgraph.beta.beta, NV2AState),
         VMSTATE_BOOL_ARRAY(pgraph.texture_matrix_enable, NV2AState,
                            NV2A_MAX_TEXTURES),
-        VMSTATE_NV2A_FLOATS(pgraph.material_alpha),
+        /* Was pgraph.material_alpha, now ltctxa[CM_COL].w (upstream's
+         * two-sided lighting); kept so the stream stays v0.16's. */
+        VMSTATE_UINT32(pgraph.material_alpha_vmstate, NV2AState),
         VMSTATE_NV2A_FLOATS(pgraph.light_infinite_half_vector),
         VMSTATE_NV2A_FLOATS(pgraph.light_infinite_direction),
         VMSTATE_NV2A_FLOATS(pgraph.light_local_position),

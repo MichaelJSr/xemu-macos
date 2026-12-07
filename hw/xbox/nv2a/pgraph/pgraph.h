@@ -221,8 +221,8 @@ typedef struct PGRAPHState {
     bool ltctxb_dirty[NV2A_LTCTXB_COUNT];
     uint32_t ltc1[NV2A_LTC1_COUNT][4];
     bool ltc1_dirty[NV2A_LTC1_COUNT];
-
-    float material_alpha;
+    /* Savestate shadow of ltctxa[CM_COL][3] (nv2a/pgraph-methods). */
+    uint32_t material_alpha_vmstate;
 
     // should figure out where these are in lighting context
     float light_infinite_half_vector[NV2A_MAX_LIGHTS][3];
@@ -299,10 +299,10 @@ typedef struct PGRAPHState {
     QemuEvent sync_complete;
 
     bool framebuffer_in_use;
-    QemuCond framebuffer_released;
 
     enum {
         PGRAPH_RENDERER_SWITCH_PHASE_IDLE,
+        PGRAPH_RENDERER_SWITCH_PHASE_REQUESTED,
         PGRAPH_RENDERER_SWITCH_PHASE_STARTED,
         PGRAPH_RENDERER_SWITCH_PHASE_CPU_WAITING,
     } renderer_switch_phase;
@@ -425,6 +425,19 @@ static inline void pgraph_reg_w(PGRAPHState *pg, unsigned int r, uint32_t v)
         pg->shader_uniform_inputs_dirty = true;
     }
     pg->regs_[r] = v;
+}
+
+static inline void pgraph_set_point_size(PGRAPHState *pg, uint32_t parameter)
+{
+    if (pg->primitive_mode != NV097_SET_BEGIN_END_OP_END) {
+        return;
+    }
+
+    if (parameter > NV097_SET_POINT_SIZE_V_MAX) {
+        return;
+    }
+
+    pgraph_reg_w(pg, NV_PGRAPH_POINTSIZE, parameter);
 }
 
 void pgraph_clear_dirty_reg_map(PGRAPHState *pg);

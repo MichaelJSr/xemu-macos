@@ -30,7 +30,9 @@ exe = executable('test-xbox-nv2a-swizzle',
                  c_args: ['-UNDEBUG'],
                  link_with: swizzle_method_a)
 
+# --no-bench: check behavior only; run the binary bare to benchmark.
 test('xbox-nv2a-swizzle', exe,
+     args: ['--no-bench'],
      suite: ['xbox', 'xbox-nv2a', 'xbox-nv2a-swizzle'])
 
 xbox_test_exes += exe

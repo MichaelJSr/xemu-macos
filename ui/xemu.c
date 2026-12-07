@@ -1816,9 +1816,9 @@ static void gl_render_frame(struct xemu_console *scon)
     /* GL defers the delete until the commands that read it complete. */
     if (release_surface_texture) {
         glDeleteTextures(1, &tex);
+    } else {
+        nv2a_release_framebuffer_surface();
     }
-
-    nv2a_release_framebuffer_surface();
 
 #ifdef _WIN32
     if (win32_dxgi_present_is_active()) {
@@ -2504,8 +2504,8 @@ static void screendump_service(struct xemu_console *scon)
                 xemu_hud_save_frame(tex, false, NULL, 0, req->filename,
                                     req->png, &req->err);
                 done = true;
+                nv2a_release_framebuffer_surface();
             }
-            nv2a_release_framebuffer_surface();
         }
     }
     if (!done) {
