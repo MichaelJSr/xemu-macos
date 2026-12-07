@@ -229,13 +229,16 @@ MString *pgraph_glsl_gen_vsh(const VshState *state, GenVshGlslOptions opts)
         "}\n"
         "\n"
         // Clamp to range [2^(-64), 2^64] or [-2^64, -2^(-64)].
+        // On the bit pattern: a fast-math compiler (Metal under MoltenVK's
+        // fast math, KosmicKrisp) may fold the float tests, e.g. turn
+        // 1.0/x > 0.0 into x > 0.0, which sent RCC(+0) to -2^-64 and
+        // clipped Halo 2's HUD. NaN takes the negative branch (-2^64), and
+        // a positive denormal the positive one.
         "float clampAwayZeroInf(float t) {\n"
-        "  if (t > 0.0 || floatBitsToUint(t) == 0) {\n"
-        "    t = clamp(t, uintBitsToFloat(0x1F800000), uintBitsToFloat(0x5F800000));\n"
-        "  } else {\n"
-        "    t = clamp(t, uintBitsToFloat(0xDF800000), uintBitsToFloat(0x9F800000));\n"
-        "  }\n"
-        "  return t;\n"
+        "  uint b = floatBitsToUint(t);\n"
+        "  uint m = b & 0x7FFFFFFFu;\n"
+        "  uint s = m > 0x7F800000u ? 0x80000000u : (b & 0x80000000u);\n"
+        "  return uintBitsToFloat(s | clamp(m, 0x1F800000u, 0x5F800000u));\n"
         "}\n"
         "\n"
         "vec4 NaNToOne(vec4 src) {\n"

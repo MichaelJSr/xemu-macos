@@ -668,17 +668,39 @@ static const char* vsh_header =
     "  return vec4(greaterThanEqual(src0, src1));\n"
     "}\n"
     "\n"
+    /*
+     * Specials and the rounding test on bit patterns: under fast math
+     * (Metal via MoltenVK's fast math, KosmicKrisp always) the float form
+     * lost its isinf/isnan/zero tests and its fma residual test (KK's NIR
+     * rewrote fma(r, a, -1) > 0 into r * a > 1), so RCP/RCC rounded to
+     * nearest on about half of all inputs. The division may be 1 ulp off
+     * either way, so step both directions until r * a <= 1 < (r + ulp) * a.
+     */
     "float rcpRoundTowardsZero(float src)\n"
     "{\n"
-    "  precise float r = 1.0 / src;\n"
-    "  if (isinf(r) || isnan(r) || r == 0.0) {\n"
-    "    return r;\n"
+    "  uint b = floatBitsToUint(src);\n"
+    "  uint m = b & 0x7FFFFFFFu;\n"
+    "  uint s = b & 0x80000000u;\n"
+    "  if (m < 0x00800000u) {\n"
+    "    return uintBitsToFloat(s | 0x7F800000u);\n"
     "  }\n"
-    "  precise float res = fma(abs(r), abs(src), -1.0);\n"
-    "  if (res > 0.0) {\n"
-    "    return uintBitsToFloat(floatBitsToUint(r) - 1u);\n"
+    "  if (m >= 0x7F800000u) {\n"
+    "    return m == 0x7F800000u ? uintBitsToFloat(s) : src;\n"
     "  }\n"
-    "  return r;\n"
+    "  float a = uintBitsToFloat(m);\n"
+    "  uint rb = floatBitsToUint(1.0 / a);\n"
+    "  if (rb < 0x00800000u) {\n"
+    "    return uintBitsToFloat(s);\n"
+    "  }\n"
+    "  if (floatBitsToInt(fma(uintBitsToFloat(rb), a, -1.0)) > 0) {\n"
+    "    rb -= 1u;\n"
+    "    if (floatBitsToInt(fma(uintBitsToFloat(rb), a, -1.0)) > 0) {\n"
+    "      rb -= 1u;\n"
+    "    }\n"
+    "  } else if (floatBitsToInt(fma(uintBitsToFloat(rb + 1u), a, -1.0)) <= 0) {\n"
+    "    rb += 1u;\n"
+    "  }\n"
+    "  return uintBitsToFloat(s | rb);\n"
     "}\n"
     "\n"
     // FIXME: RCP/RCC behavior on HW is not precisely round-towards-zero.
