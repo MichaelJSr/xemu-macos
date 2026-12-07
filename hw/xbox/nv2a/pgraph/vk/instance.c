@@ -882,6 +882,15 @@ static bool create_logical_device(PGRAPHState *pg, Error **errp)
         error_setg(errp, "Device does not support required features");
         return false;
     }
+#ifdef __APPLE__
+    /*
+     * Apple drivers can only emulate geometry shaders in compute
+     * (KosmicKrisp from Mesa 27 advertises them through poly): two
+     * dispatches before every draw, each ending the Metal render encoder,
+     * the cost that made CPU-built fans win. Keep the CPU-built primitives.
+     */
+    r->enabled_physical_device_features.geometryShader = VK_FALSE;
+#endif
     r->supports_geometry_shaders =
         r->enabled_physical_device_features.geometryShader == VK_TRUE;
 
