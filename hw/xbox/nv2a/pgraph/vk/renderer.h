@@ -283,6 +283,9 @@ typedef struct SamplerKey {
     int max_mipmap_level;
     bool linear;
     bool custom_border_color_enabled;
+    /* PSH_BORDER_EMU_* (texture.c get_border_emu): the shader blends the
+     * border colour in on these axes, which the sampler clamps to the edge */
+    uint8_t border_emu;
 } SamplerKey;
 
 typedef struct SamplerCacheEntry {

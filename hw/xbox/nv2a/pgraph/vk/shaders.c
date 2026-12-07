@@ -667,11 +667,25 @@ void pgraph_vk_bind_shaders(PGRAPHState *pg)
 
     r->shader_bindings_changed = false;
 
+    /*
+     * Border emulation follows the bound samplers (bound first, in
+     * create_pipeline), so shader and sampler always agree; all zero with
+     * custom border colours.
+     */
+    uint8_t border_emu[4];
+    for (int i = 0; i < 4; i++) {
+        border_emu[i] = r->sampler_bindings[i] ?
+                            r->sampler_bindings[i]->key.border_emu : 0;
+    }
+
     if (!r->shader_binding ||
+        memcmp(r->shader_binding->state.psh.border_emu, border_emu,
+               sizeof(border_emu)) ||
         pgraph_glsl_check_shader_state_dirty(pg, &r->shader_binding->state)) {
         /* Not auto-zeroed: get_shader_state memsets it (padding too) */
         QEMU_UNINITIALIZED ShaderState new_state =
             pgraph_glsl_get_shader_state(pg);
+        memcpy(new_state.psh.border_emu, border_emu, sizeof(border_emu));
         if (!r->shader_binding || memcmp(&r->shader_binding->state, &new_state,
                                          sizeof(ShaderState))) {
             r->shader_binding = get_shader_binding_for_state(r, &new_state);

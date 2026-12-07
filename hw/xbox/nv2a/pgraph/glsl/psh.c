@@ -714,6 +714,143 @@ static const char *get_sampler_type(struct PixelShader *ps, enum PS_TEXTUREMODES
     }
 }
 
+/*
+ * Border colour emulation (PshState.border_emu, set by a renderer whose
+ * samplers lack custom border colours): the sampler clamps the stage's BORDER
+ * axes to the edge, and the shader blends the guest's border colour in by
+ * the share of the filter footprint that lies outside the texture, as a
+ * sampler border does. Nearest takes the border when the texel under the
+ * coordinate is outside; for bilinear the edge-clamped sample times the
+ * inside weight, the product over the axes of
+ * clamp(min(x + 0.5, size + 0.5 - x), 0, 1) with x in texels, is the inside
+ * taps' sum, so both are exact within one mip level. Approximations: the
+ * footprint is the base level's (on a minified, mipmapped stage the blend
+ * band is a base-level texel wide), and when the magnification and
+ * minification filters differ the choice comes from the coordinate's screen
+ * derivatives, without the LOD bias or clamps.
+ */
+static bool border_emu_active(const struct PixelShader *ps, int i)
+{
+    return (ps->state->border_emu[i] & PSH_BORDER_EMU_AXES) &&
+           !ps->state->tex_cubemap[i] &&
+           ps->state->border_logical_size[i][0] == 0.0f;
+}
+
+/* Whether stage i samples through its bTex/bTexProj wrappers (float only) */
+static bool border_emu_wrapped(const struct PixelShader *ps, int i)
+{
+    return border_emu_active(ps, i) &&
+           !(ps->state->tex_x8y24[i] && ps->opts.vulkan);
+}
+
+/* The function stage i samples with: the builtin or its border wrapper */
+static const char *tex_fn(const struct PixelShader *ps, int i, bool proj)
+{
+    static const char *const wrappers[2][4] = {
+        { "bTex0", "bTex1", "bTex2", "bTex3" },
+        { "bTexProj0", "bTexProj1", "bTexProj2", "bTexProj3" },
+    };
+
+    if (border_emu_wrapped(ps, i)) {
+        return wrappers[proj][i];
+    }
+    return proj ? "textureProj" : "texture";
+}
+
+static void append_border_emu_common(MString *preflight)
+{
+    mstring_append(
+        preflight,
+        "float bEdgeNearest(float x, float size) {\n"
+        "    return (x >= 0.0 && x < size) ? 1.0 : 0.0;\n"
+        "}\n"
+        "float bEdgeLinear(float x, float size) {\n"
+        "    float lo = x + 0.5, hi = size + 0.5 - x;\n"
+        "    return (lo > 0.0 && hi > 0.0) ? min(min(lo, hi), 1.0) : 0.0;\n"
+        "}\n"
+        "vec4 bMix(vec4 border, vec4 texel, float w) {\n"
+        "    return w >= 1.0 ? texel : (w <= 0.0 ? border : mix(border, texel, w));\n"
+        "}\n"
+        "float bMix(float border, float texel, float w) {\n"
+        "    return w >= 1.0 ? texel : (w <= 0.0 ? border : mix(border, texel, w));\n"
+        "}\n");
+}
+
+/*
+ * bIn<i>(coord): the inside weight of stage i's footprint at a normalized
+ * coordinate, and for float samplers the wrappers of texture/textureProj
+ * that blend in borderColor[i].
+ */
+static void append_border_emu_funcs(const struct PixelShader *ps,
+                                    MString *preflight, int i,
+                                    const char *sampler_type)
+{
+    uint8_t m = ps->state->border_emu[i];
+    bool is3d = !strcmp(sampler_type, "sampler3D");
+    const char *vt = is3d ? "vec3" : "vec2";
+    bool mag_linear = m & PSH_BORDER_EMU_MAG_LINEAR;
+    bool min_linear = m & PSH_BORDER_EMU_MIN_LINEAR;
+    const char *mag_fn = mag_linear ? "bEdgeLinear" : "bEdgeNearest";
+    const char *min_fn = min_linear ? "bEdgeLinear" : "bEdgeNearest";
+
+    mstring_append_fmt(preflight,
+                       "float bIn%d(%s bC) {\n"
+                       "    %s bSz = %s(textureSize(texSamp%d, 0));\n"
+                       "    %s bX = bC * bSz;\n",
+                       i, vt, vt, vt, i, vt);
+    if (mag_linear != min_linear) {
+        mstring_append_fmt(preflight,
+                           "    %s bDx = dFdx(bX), bDy = dFdy(bX);\n"
+                           "    bool bMag = max(dot(bDx, bDx), dot(bDy, bDy)) <= 1.0;\n",
+                           vt);
+    }
+    mstring_append(preflight, "    float bW = 1.0;\n");
+    for (int a = 0; a < (is3d ? 3 : 2); a++) {
+        if (!(m & (PSH_BORDER_EMU_U << a))) {
+            continue;
+        }
+        char c = "xyz"[a];
+        if (mag_linear == min_linear) {
+            mstring_append_fmt(preflight, "    bW *= %s(bX.%c, bSz.%c);\n",
+                               mag_fn, c, c);
+        } else {
+            mstring_append_fmt(preflight,
+                               "    bW *= bMag ? %s(bX.%c, bSz.%c) : "
+                               "%s(bX.%c, bSz.%c);\n",
+                               mag_fn, c, c, min_fn, c, c);
+        }
+    }
+    mstring_append(preflight, "    return bW;\n}\n");
+
+    if (!border_emu_wrapped(ps, i)) {
+        return;
+    }
+    if (is3d) {
+        mstring_append_fmt(
+            preflight,
+            "vec4 bTex%d(sampler3D s, vec3 c) {\n"
+            "    return bMix(borderColor[%d], texture(s, c), bIn%d(c));\n"
+            "}\n"
+            "vec4 bTexProj%d(sampler3D s, vec4 c) {\n"
+            "    return bMix(borderColor[%d], textureProj(s, c), bIn%d(c.xyz / c.w));\n"
+            "}\n",
+            i, i, i, i, i, i);
+    } else {
+        mstring_append_fmt(
+            preflight,
+            "vec4 bTex%d(sampler2D s, vec2 c) {\n"
+            "    return bMix(borderColor[%d], texture(s, c), bIn%d(c));\n"
+            "}\n"
+            "vec4 bTexProj%d(sampler2D s, vec3 c) {\n"
+            "    return bMix(borderColor[%d], textureProj(s, c), bIn%d(c.xy / c.z));\n"
+            "}\n"
+            "vec4 bTexProj%d(sampler2D s, vec4 c) {\n"
+            "    return bMix(borderColor[%d], textureProj(s, c), bIn%d(c.xy / c.w));\n"
+            "}\n",
+            i, i, i, i, i, i, i, i, i);
+    }
+}
+
 static const char *shadow_comparison_map[] = {
     [SHADOW_DEPTH_FUNC_LESS] = "<",
     [SHADOW_DEPTH_FUNC_EQUAL] = "==",
@@ -752,6 +889,19 @@ static void psh_append_shadowmap(const struct PixelShader *ps, int i, bool compa
                            "vec4 t%d_depth = vec4(float(t%d_depth_raw.x >> 8) "
                            "/ 0xFFFFFF, 1.0, 0.0, 0.0);\n",
                            i, i);
+    }
+
+    /*
+     * Outside the map the border colour's red channel is the depth, as a
+     * custom sampler border gives it (the format markers in .yz stay the
+     * edge texel's, which carries the format's swizzle).
+     */
+    if (border_emu_active(ps, i)) {
+        mstring_append_fmt(vars,
+                           "vec3 t%d_bc = %s(pT%d.xyw);\n"
+                           "t%d_depth.x = bMix(borderColor[%d].r, t%d_depth.x, "
+                           "bIn%d(t%d_bc.xy / t%d_bc.z));\n",
+                           i, tex_remap, i, i, i, i, i, i, i);
     }
 
     // Depth.y != 0 indicates 24 bit; depth.z != 0 indicates float.
@@ -811,8 +961,8 @@ static void apply_convolution_filter(const struct PixelShader *ps, MString *vars
         "for (int i = 0; i < 9; i++) {\n"
         "    vec3 texCoordDelta = vec3(convolution3x3[i], 0);\n"
         "    texCoordDelta.xy /= textureSize(texSamp%d, 0);\n"
-        "    t%d += textureProj(texSamp%d, %s(pT%d.xyw) + texCoordDelta) * gaussian3x3[i];\n"
-        "}\n", tex, tex, tex, tex, tex_remap, tex);
+        "    t%d += %s(texSamp%d, %s(pT%d.xyw) + texCoordDelta) * gaussian3x3[i];\n"
+        "}\n", tex, tex, tex, tex_fn(ps, tex, true), tex, tex_remap, tex);
 }
 
 static void define_colorkey_comparator(MString *preflight)
@@ -845,9 +995,18 @@ static MString* psh_convert(struct PixelShader *ps)
                            "layout(location = 0) out vec4 fragColor;\n");
     }
 
+    bool any_border_emu = false;
+    for (int i = 0; i < 4; i++) {
+        any_border_emu |= border_emu_active(ps, i);
+    }
+
     const char *u = ps->opts.vulkan ? "" : "uniform ";
     for (int i = 0; i < ARRAY_SIZE(PshUniformInfo); i++) {
         const UniformInfo *info = &PshUniformInfo[i];
+        /* Declared only where used, so other shaders stay as they were */
+        if (i == PshUniform_borderColor && !any_border_emu) {
+            continue;
+        }
         const char *type_str = uniform_element_type_to_str[info->type];
         if (info->count == 1) {
             mstring_append_fmt(preflight, "%s%s %s;\n", u, type_str,
@@ -994,6 +1153,10 @@ static MString* psh_convert(struct PixelShader *ps)
         "    return normalize(vec3(1.0, st.y, -st.x));"
         "}\n"
         );
+
+    if (any_border_emu) {
+        append_border_emu_common(preflight);
+    }
 
     MString *clip = mstring_new();
     mstring_append_fmt(clip, "/*  Window-clip (%slusive) */\n",
@@ -1171,12 +1334,12 @@ static MString* psh_convert(struct PixelShader *ps)
                         } else {
                             mstring_append_fmt(
                                 vars,
-                                "vec4 t%d = textureProj(texSamp%d, %s(pT%d.xyw));\n",
-                                i, i, tex_remap, i);
+                                "vec4 t%d = %s(texSamp%d, %s(pT%d.xyw));\n",
+                                i, tex_fn(ps, i, true), i, tex_remap, i);
                         }
                     } else if (ps->state->dim_tex[i] == 3) {
-                        mstring_append_fmt(vars, "vec4 t%d = textureProj(texSamp%d, vec4(pT%d.xy, 0.0, pT%d.w));\n",
-                                           i, i, i, i);
+                        mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, vec4(pT%d.xy, 0.0, pT%d.w));\n",
+                                           i, tex_fn(ps, i, true), i, i, i);
                     } else {
                         fprintf(stderr, "Unhandled texture dimensions in PROJECT2D: stage=%d dim_tex=%d cubemap=%d rect=%d\n",
                                 i, ps->state->dim_tex[i], ps->state->tex_cubemap[i], ps->state->rect_tex[i]);
@@ -1191,8 +1354,8 @@ static MString* psh_convert(struct PixelShader *ps)
                 psh_append_shadowmap(ps, i, true, vars);
             } else {
                 apply_border_adjustment(ps, vars, i, "pT%d");
-                mstring_append_fmt(vars, "vec4 t%d = textureProj(texSamp%d, %s(pT%d.xyzw));\n",
-                                   i, i, tex_remap, i);
+                mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, %s(pT%d.xyzw));\n",
+                                   i, tex_fn(ps, i, true), i, tex_remap, i);
             }
             break;
         case PS_TEXTUREMODES_CUBEMAP:
@@ -1202,8 +1365,9 @@ static MString* psh_convert(struct PixelShader *ps)
                     i, i);
             }
             mstring_append_fmt(vars,
-                "vec4 t%d = texture(texSamp%d, pT%d.xy%s);\n",
-                i, i, i, ps->state->tex_cubemap[i] ? "z" : "");
+                "vec4 t%d = %s(texSamp%d, pT%d.xy%s);\n",
+                i, tex_fn(ps, i, false), i, i,
+                ps->state->tex_cubemap[i] ? "z" : "");
             break;
         case PS_TEXTUREMODES_PASSTHRU:
             assert(ps->state->border_logical_size[i][0] == 0.0f && "Unexpected border texture on passthru");
@@ -1236,12 +1400,12 @@ static MString* psh_convert(struct PixelShader *ps)
             mstring_append_fmt(vars, "dsdt%d = bumpMat[%d] * dsdt%d;\n", i, i, i);
 
             if (ps->state->dim_tex[i] == 2) {
-                mstring_append_fmt(vars, "vec4 t%d = texture(texSamp%d, %s(pT%d.xy + dsdt%d));\n",
-                    i, i, tex_remap, i, i);
+                mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, %s(pT%d.xy + dsdt%d));\n",
+                    i, tex_fn(ps, i, false), i, tex_remap, i, i);
             } else if (ps->state->dim_tex[i] == 3) {
                 // FIXME: Does hardware pass through the r/z coordinate or is it 0?
-                mstring_append_fmt(vars, "vec4 t%d = texture(texSamp%d, vec3(pT%d.xy + dsdt%d, pT%d.z));\n",
-                    i, i, i, i, i);
+                mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, vec3(pT%d.xy + dsdt%d, pT%d.z));\n",
+                    i, tex_fn(ps, i, false), i, i, i, i);
             } else {
                 fprintf(stderr,"Unhandled texture dimensions in BUMPENVMAP: stage=%d dim_tex=%d\n",
                         i, ps->state->dim_tex[i]);
@@ -1265,12 +1429,12 @@ static MString* psh_convert(struct PixelShader *ps)
                                i, i, i);
 
             if (ps->state->dim_tex[i] == 2) {
-                mstring_append_fmt(vars, "vec4 t%d = texture(texSamp%d, %s(pT%d.xy + dsdtl%d.st));\n",
-                    i, i, tex_remap, i, i);
+                mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, %s(pT%d.xy + dsdtl%d.st));\n",
+                    i, tex_fn(ps, i, false), i, tex_remap, i, i);
             } else if (ps->state->dim_tex[i] == 3) {
                 // FIXME: Does hardware pass through the r/z coordinate or is it 0?
-                mstring_append_fmt(vars, "vec4 t%d = texture(texSamp%d, vec3(pT%d.xy + dsdtl%d.st, pT%d.z));\n",
-                    i, i, i, i, i);
+                mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, vec3(pT%d.xy + dsdtl%d.st, pT%d.z));\n",
+                    i, tex_fn(ps, i, false), i, i, i, i);
             } else {
                 fprintf(stderr, "Unhandled texture dimensions in BUMPENVMAP_LUM: stage=%d dim_tex=%d\n",
                         i, ps->state->dim_tex[i]);
@@ -1295,8 +1459,8 @@ static MString* psh_convert(struct PixelShader *ps)
                 i, i, dotmap_func, ps->input_tex[i], i, i-1, i);
 
             apply_border_adjustment(ps, vars, i, "dotST%d");
-            mstring_append_fmt(vars, "vec4 t%d = texture(texSamp%d, %s(dotST%d));\n",
-                i, i, tex_remap, i);
+            mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, %s(dotST%d));\n",
+                i, tex_fn(ps, i, false), i, tex_remap, i);
             break;
         case PS_TEXTUREMODES_DOT_ZW:
             assert(i >= 2);
@@ -1322,8 +1486,9 @@ static MString* psh_convert(struct PixelShader *ps)
                     "n_%d.xy = remapCubeTo2D(n_%d);\n", i, i);
             }
             mstring_append_fmt(vars,
-                "vec4 t%d = texture(texSamp%d, n_%d%s);\n",
-                i, i, i, ps->state->tex_cubemap[i] ? "" : ".xy");
+                "vec4 t%d = %s(texSamp%d, n_%d%s);\n",
+                i, tex_fn(ps, i, false), i, i,
+                ps->state->tex_cubemap[i] ? "" : ".xy");
             break;
         case PS_TEXTUREMODES_DOT_RFLCT_SPEC:
             assert(i == 3);
@@ -1342,8 +1507,9 @@ static MString* psh_convert(struct PixelShader *ps)
                     "rv_%d.xy = remapCubeTo2D(rv_%d);\n", i, i);
             }
             mstring_append_fmt(vars,
-                "vec4 t%d = texture(texSamp%d, rv_%d%s);\n",
-                i, i, i, ps->state->tex_cubemap[i] ? "" : ".xy");
+                "vec4 t%d = %s(texSamp%d, rv_%d%s);\n",
+                i, tex_fn(ps, i, false), i, i,
+                ps->state->tex_cubemap[i] ? "" : ".xy");
             break;
         case PS_TEXTUREMODES_DOT_STR_3D:
             assert(i == 3);
@@ -1356,8 +1522,9 @@ static MString* psh_convert(struct PixelShader *ps)
 
             apply_border_adjustment(ps, vars, i, "dotSTR%d");
             mstring_append_fmt(vars,
-                "vec4 t%d = texture(texSamp%d, %s(dotSTR%d%s));\n",
-                i, i, tex_remap, i, ps->state->dim_tex[i] == 2 ? ".xy" : "");
+                "vec4 t%d = %s(texSamp%d, %s(dotSTR%d%s));\n",
+                i, tex_fn(ps, i, false), i, tex_remap, i,
+                ps->state->dim_tex[i] == 2 ? ".xy" : "");
             break;
         case PS_TEXTUREMODES_DOT_STR_CUBE:
             assert(i == 3);
@@ -1373,24 +1540,25 @@ static MString* psh_convert(struct PixelShader *ps)
                     i, i);
             }
             mstring_append_fmt(vars,
-                "vec4 t%d = texture(texSamp%d, dotSTR%dCube%s);\n",
-                i, i, i, ps->state->tex_cubemap[i] ? "" : ".xy");
+                "vec4 t%d = %s(texSamp%d, dotSTR%dCube%s);\n",
+                i, tex_fn(ps, i, false), i, i,
+                ps->state->tex_cubemap[i] ? "" : ".xy");
             break;
         case PS_TEXTUREMODES_DPNDNT_AR:
             assert(i >= 1);
             assert(!ps->state->rect_tex[i]);
             mstring_append_fmt(vars, "vec2 t%dAR = t%d.ar;\n", i, ps->input_tex[i]);
             apply_border_adjustment(ps, vars, i, "t%dAR");
-            mstring_append_fmt(vars, "vec4 t%d = texture(texSamp%d, %s(t%dAR));\n",
-                i, i, tex_remap, i);
+            mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, %s(t%dAR));\n",
+                i, tex_fn(ps, i, false), i, tex_remap, i);
             break;
         case PS_TEXTUREMODES_DPNDNT_GB:
             assert(i >= 1);
             assert(!ps->state->rect_tex[i]);
             mstring_append_fmt(vars, "vec2 t%dGB = t%d.gb;\n", i, ps->input_tex[i]);
             apply_border_adjustment(ps, vars, i, "t%dGB");
-            mstring_append_fmt(vars, "vec4 t%d = texture(texSamp%d, %s(t%dGB));\n",
-                i, i, tex_remap, i);
+            mstring_append_fmt(vars, "vec4 t%d = %s(texSamp%d, %s(t%dGB));\n",
+                i, tex_fn(ps, i, false), i, tex_remap, i);
             break;
         case PS_TEXTUREMODES_DOTPRODUCT:
             assert(i == 1 || i == 2);
@@ -1482,6 +1650,10 @@ static MString* psh_convert(struct PixelShader *ps)
                 "    return vec4(norm%d(coord.xy), 0, coord.w);\n"
                 "}\n",
                 i, i);
+            }
+
+            if (border_emu_active(ps, i)) {
+                append_border_emu_funcs(ps, preflight, i, sampler_type);
             }
         }
     }
@@ -1705,6 +1877,13 @@ void pgraph_glsl_set_psh_uniform_values(PGRAPHState *pg,
         values->colorKey[1] = pgraph_reg_r(pg, NV_PGRAPH_COLORKEYCOLOR1);
         values->colorKey[2] = pgraph_reg_r(pg, NV_PGRAPH_COLORKEYCOLOR2);
         values->colorKey[3] = pgraph_reg_r(pg, NV_PGRAPH_COLORKEYCOLOR3);
+    }
+    if (locs[PshUniform_borderColor] != -1) {
+        for (int i = 0; i < NV2A_MAX_TEXTURES; i++) {
+            pgraph_argb_pack32_to_rgba_float(
+                pgraph_reg_r(pg, NV_PGRAPH_BORDERCOLOR0 + i * 4),
+                values->borderColor[i]);
+        }
     }
     if (locs[PshUniform_colorKeyMask] != -1) {
        for (int i = 0; i < NV2A_MAX_TEXTURES; i++) {

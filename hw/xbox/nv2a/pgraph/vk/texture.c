@@ -1800,6 +1800,67 @@ static bool is_linear_filter_supported_for_format(PGRAPHVkState *r,
 }
 
 /*
+ * Without VK_EXT_custom_border_color (every Apple driver) a sampler has only
+ * transparent black, opaque black and opaque white for a border, and the
+ * view's component mapping may apply to it, where the NV2A returns
+ * BORDERCOLOR as ARGB whatever the texture format (a depth texture's .yz
+ * markers come from the mapping too). Unless the sampler's border is exact,
+ * the sampler clamps the BORDER axes to the edge and the pixel shader blends
+ * the register's colour in (psh.c, border_emu): PSH_BORDER_EMU_* bits, the
+ * axes plus the filters the shader needs to weigh the edge. Cube maps ignore
+ * address modes; texture-sourced borders (Border-T) keep the sampler's.
+ */
+static uint8_t get_border_emu(PGRAPHVkState *r, const TextureShape *s,
+                              uint32_t address, uint32_t border_color,
+                              VkFilter mag_filter, VkFilter min_filter)
+{
+    if (r->custom_border_color_extension_enabled || s->cubemap || s->border) {
+        return 0;
+    }
+
+    uint8_t axes = 0;
+    if (GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRU) ==
+        NV_PGRAPH_TEXADDRESS0_ADDRU_BORDER) {
+        axes |= PSH_BORDER_EMU_U;
+    }
+    if (s->dimensionality >= 2 &&
+        GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRV) ==
+            NV_PGRAPH_TEXADDRESS0_ADDRU_BORDER) {
+        axes |= PSH_BORDER_EMU_V;
+    }
+    if (s->dimensionality > 2 &&
+        GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRP) ==
+            NV_PGRAPH_TEXADDRESS0_ADDRU_BORDER) {
+        axes |= PSH_BORDER_EMU_P;
+    }
+    if (!axes) {
+        return 0;
+    }
+
+    VkColorFormatInfo f = r->color_format_vk_map[s->color_format];
+    const VkComponentMapping *m = &f.component_map;
+    bool identity =
+        (m->r == VK_COMPONENT_SWIZZLE_IDENTITY ||
+         m->r == VK_COMPONENT_SWIZZLE_R) &&
+        (m->g == VK_COMPONENT_SWIZZLE_IDENTITY ||
+         m->g == VK_COMPONENT_SWIZZLE_G) &&
+        (m->b == VK_COMPONENT_SWIZZLE_IDENTITY ||
+         m->b == VK_COMPONENT_SWIZZLE_B) &&
+        (m->a == VK_COMPONENT_SWIZZLE_IDENTITY ||
+         m->a == VK_COMPONENT_SWIZZLE_A);
+    bool exact = identity && f.vk_format != VK_FORMAT_R32_UINT &&
+                 (border_color == 0x00000000 || border_color == 0xff000000 ||
+                  border_color == 0xffffffff);
+    if (exact) {
+        return 0;
+    }
+
+    return axes |
+           (mag_filter == VK_FILTER_LINEAR ? PSH_BORDER_EMU_MAG_LINEAR : 0) |
+           (min_filter == VK_FILTER_LINEAR ? PSH_BORDER_EMU_MIN_LINEAR : 0);
+}
+
+/*
  * The texture/sampler eviction guards refuse nodes referenced by
  * unretired submissions. If a cache ever fills with only-pinned nodes,
  * lru_lookup's eviction would find no victim and lru_evict_one's
@@ -1873,6 +1934,22 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
     sampler_key.max_mipmap_level = state.max_mipmap_level;
     sampler_key.linear = f_basic.linear;
     sampler_key.custom_border_color_enabled = r->custom_border_color_extension_enabled;
+
+    unsigned int mag_filter_val = GET_MASK(filter, NV_PGRAPH_TEXFILTER0_MAG);
+    nv2a_vk_bounds_check(mag_filter_val < ARRAY_SIZE(pgraph_texture_mag_filter_vk_map));
+    unsigned int min_filter_val = GET_MASK(filter, NV_PGRAPH_TEXFILTER0_MIN);
+    nv2a_vk_bounds_check(min_filter_val < ARRAY_SIZE(pgraph_texture_min_filter_vk_map));
+
+    VkFilter vk_min_filter, vk_mag_filter;
+    if (is_linear_filter_supported_for_format(r, state.color_format)) {
+        vk_mag_filter = pgraph_texture_mag_filter_vk_map[mag_filter_val];
+        vk_min_filter = pgraph_texture_min_filter_vk_map[min_filter_val];
+    } else {
+        vk_mag_filter = vk_min_filter = VK_FILTER_NEAREST;
+    }
+    sampler_key.border_emu =
+        get_border_emu(r, &state, address, border_color_pack32,
+                       vk_mag_filter, vk_min_filter);
 
     bool possibly_dirty = false;
     bool surface_to_texture = false;
@@ -1969,20 +2046,6 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
         if (filter & NV_PGRAPH_TEXFILTER0_BSIGNED)
             NV2A_UNIMPLEMENTED("NV_PGRAPH_TEXFILTER0_BSIGNED");
 
-        VkFilter vk_min_filter, vk_mag_filter;
-        unsigned int mag_filter_val = GET_MASK(filter, NV_PGRAPH_TEXFILTER0_MAG);
-        nv2a_vk_bounds_check(mag_filter_val < ARRAY_SIZE(pgraph_texture_mag_filter_vk_map));
-
-        unsigned int min_filter_val = GET_MASK(filter, NV_PGRAPH_TEXFILTER0_MIN);
-        nv2a_vk_bounds_check(min_filter_val < ARRAY_SIZE(pgraph_texture_min_filter_vk_map));
-
-        if (is_linear_filter_supported_for_format(r, state.color_format)) {
-            vk_mag_filter = pgraph_texture_mag_filter_vk_map[mag_filter_val];
-            vk_min_filter = pgraph_texture_min_filter_vk_map[min_filter_val];
-        } else {
-            vk_mag_filter = vk_min_filter = VK_FILTER_NEAREST;
-        }
-
         unsigned int mip_levels = f_basic.linear ? 1 : state.levels;
 
         bool mipmap_en =
@@ -2006,16 +2069,32 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
         uint32_t sampler_max_anisotropy =
             MIN(r->device_props.limits.maxSamplerAnisotropy, max_anisotropy);
 
+        /* The shader stands in for the border on these axes */
+        uint8_t emu = sampler_key.border_emu;
+        VkSamplerAddressMode address_u =
+            (emu & PSH_BORDER_EMU_U) ?
+                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE :
+                lookup_texture_address_mode(
+                    GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRU));
+        VkSamplerAddressMode address_v =
+            (emu & PSH_BORDER_EMU_V) ?
+                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE :
+                lookup_texture_address_mode(
+                    GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRV));
+        VkSamplerAddressMode address_w =
+            (state.dimensionality <= 2) ? 0 :
+            (emu & PSH_BORDER_EMU_P) ?
+                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE :
+                lookup_texture_address_mode(
+                    GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRP));
+
         VkSamplerCreateInfo sampler_create_info = {
             .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
             .magFilter = vk_mag_filter,
             .minFilter = vk_min_filter,
-            .addressModeU = lookup_texture_address_mode(
-                GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRU)),
-            .addressModeV = lookup_texture_address_mode(
-                GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRV)),
-            .addressModeW = (state.dimensionality > 2) ? lookup_texture_address_mode(
-                GET_MASK(address, NV_PGRAPH_TEXADDRESS0_ADDRP)) : 0,
+            .addressModeU = address_u,
+            .addressModeV = address_v,
+            .addressModeW = address_w,
             .anisotropyEnable =
                 r->enabled_physical_device_features.samplerAnisotropy &&
                 sampler_max_anisotropy > 1,
