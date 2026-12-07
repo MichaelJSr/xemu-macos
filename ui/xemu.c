@@ -3048,13 +3048,10 @@ int main(int argc, char **argv)
     setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS", "0", 0);
     setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
     /*
-     * Never fast math: the NV2A shaders count on IEEE infinities, NaNs and
-     * signed zeros and on bit-identical positions across programs. Both
-     * ALWAYS (1) and MoltenVK's ON_DEMAND default (2, since our SPIR-V
-     * asks for no float controls) compile them fast, which broke RCC(+0)
-     * and Halo 2's HUD.
+     * MVK_CONFIG_FAST_MATH_ENABLED comes from the display.vulkan.
+     * moltenvk_fast_math setting (off by default), set in vk/instance.c
+     * before the driver loads.
      */
-    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
     setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
     setenv("MVK_CONFIG_RESUME_LOST_DEVICE", "1", 0);
     /*

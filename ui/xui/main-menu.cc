@@ -961,6 +961,16 @@ void MainMenuDisplayView::Draw()
         ImGui::EndTooltip();
     }
 #endif
+#if defined(__APPLE__) && defined(CONFIG_VULKAN)
+    if (Toggle("MoltenVK fast math",
+               &g_config.display.vulkan.moltenvk_fast_math,
+               "Faster shader math on MoltenVK, but less accurate: it can "
+               "hide HUD elements or misplace shadows and decals. Off "
+               "matches the Xbox (requires restart)")) {
+        xemu_queue_notification(
+            "Restart xemu to apply: MoltenVK reads its math mode at launch.");
+    }
+#endif
     int rendering_scale =
         SurfaceScaleToComboIndex(nv2a_get_surface_scale_factor());
     if (ChevronCombo("Internal resolution scale", &rendering_scale,

@@ -595,7 +595,12 @@ static char *get_pipeline_cache_path(PGRAPHVkState *r)
         return g_strdup_printf("%spipeline_cache-kosmickrisp.bin", base);
     }
     if (r->driver_id == VK_DRIVER_ID_MOLTENVK) {
-        return g_strdup_printf("%spipeline_cache-moltenvk.bin", base);
+        /* One file per math mode too, for the same reason: 0 is safe
+         * math; 1, 2 and unset all compile our shaders fast. */
+        const char *fm = getenv("MVK_CONFIG_FAST_MATH_ENABLED");
+        bool fast = !fm || strcmp(fm, "0");
+        return g_strdup_printf("%spipeline_cache-moltenvk%s.bin", base,
+                               fast ? "-fastmath" : "");
     }
 #endif
     return g_strdup_printf("%spipeline_cache.bin", base);

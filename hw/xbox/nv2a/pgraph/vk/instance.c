@@ -1443,6 +1443,16 @@ static void driver_accepted(PGRAPHState *pg, const char *why)
 static bool resolve_driver(PGRAPHState *pg, Error **errp)
 {
     vk_driver.setting = g_config.display.vulkan.driver;
+#ifdef __APPLE__
+    /*
+     * Before any driver loads: MoltenVK reads it once, and may load as a
+     * fallback after a KosmicKrisp attempt. Overwrite 0, so an exported
+     * value still wins (benches). Not in Info.plist's LSEnvironment, which
+     * would beat the setting on Finder launches.
+     */
+    setenv("MVK_CONFIG_FAST_MATH_ENABLED",
+           g_config.display.vulkan.moltenvk_fast_math ? "1" : "0", 0);
+#endif
 #ifndef _WIN32
     const char *env = getenv("XEMU_VK_DRIVER");
     if (env && *env) {

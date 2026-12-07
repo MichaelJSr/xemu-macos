@@ -46,13 +46,6 @@
     <string>0</string>
     <key>MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS</key>
     <string>0</string>
-    <!-- Never fast math (0): the NV2A shaders count on IEEE infinities,
-         NaNs and signed zeros, and on the same position bits across
-         programs (multipass depth-equal effects); fast math broke RCC
-         and Halo 2's HUD. Both 1 and MoltenVK's default (2) compile them
-         fast. -->
-    <key>MVK_CONFIG_FAST_MATH_ENABLED</key>
-    <string>0</string>
     <key>MVK_CONFIG_RESUME_LOST_DEVICE</key>
     <string>1</string>
     <!-- Warnings (driver default is INFO): GPU faults in MoltenVK's
