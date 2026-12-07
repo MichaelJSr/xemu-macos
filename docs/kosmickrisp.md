@@ -29,12 +29,17 @@ full `nv2a_vk_driver_desc()` as its `Vulkan:` line.
 |---|---|
 | Acceptance | KK must show copy-present (`VK_EXT_external_memory_metal`, `vkGetMemoryMetalHandleEXT`, timeline semaphores, a 64x1 MTLHeap-exported buffer with a linear BGRA texture) and every surface and texture format (`pgraph_vk_formats_supported`), or xemu falls back to MoltenVK in the same launch |
 | Copy-present | Without `VK_EXT_metal_objects` (stock KK), frames reach Metal through a buffer exported as an MTLHeap, plus a forwarder thread that turns compositor timeline values into an xemu-owned MTLSharedEvent |
-| Per-driver pipeline caches | MoltenVK writes `pipeline_cache-moltenvk.bin` (`pipeline_cache.bin` until v0.16.6, compiled under fast math; left for older builds); KK writes `pipeline_cache-kosmickrisp.bin`. KK has no Mesa disk cache (`MESA_SHADER_CACHE_DIR` does nothing) |
+| Per-driver pipeline caches | MoltenVK writes `pipeline_cache-moltenvk.bin` (`-fastmath.bin` with `display.vulkan.moltenvk_fast_math`; `pipeline_cache.bin` until v0.16.6, left for older builds); KK writes `pipeline_cache-kosmickrisp.bin`. KK has no Mesa disk cache (`MESA_SHADER_CACHE_DIR` does nothing) |
 | CPU triangle fans, every Apple driver | Guest fans go out as CPU-built triangle lists: KK's GPU unroll split the render pass and mangled Azurik's HUD gauges, and MoltenVK's conversion restarted it per fan draw (heavy-f1: 101 Metal encoders a flip instead of 38) |
 | By driver ID | `volkLoadDevice()` off MoltenVK (KK hands out device trampolines); the visibility primer query and the Apple surface-upload fast path on MoltenVK only |
 
-Still to come: scaled Z16 through compute (KK has no `BLIT_DST` on D16)
-and GS-less wireframe.
+KK has no `fillModeNonSolid`, so line- and point-mode triangles, strips
+and fans go out as CPU-built line and point lists (`polygon_mode_on_cpu`):
+outlines lose one-sided culling, and a flat-shaded edge that doesn't
+start at the provoking vertex takes its own first vertex's colour. Every
+Apple driver keeps geometry shaders off, even one that offers them (Mesa
+main's KK emulates them in compute, two dispatches per draw). Still to
+come: scaled Z16 through compute (KK has no `BLIT_DST` on D16).
 
 ## How the driver is chosen
 
@@ -154,8 +159,11 @@ matches it).
   A strike test gets its own `XEMU_BASE_PATH`.
 - **RAM hashes are per driver** in offscreen det runs (null goldens
   aren't); take timeline markers on the same driver.
-- **Gaps:** wireframe draws filled, custom border colors need
-  `MESA_KK_EXPERIMENTAL=custom_border`, device loss is fatal, no GS.
+- **Gaps:** outlines without one-sided culling (above), border colours
+  emulated in the pixel shader as on MoltenVK (no
+  `VK_EXT_custom_border_color` without `MESA_KK_EXPERIMENTAL=custom_border`),
+  device loss is fatal, no GS, and KK always compiles with Metal fast math
+  (no switch; the RCC/RCP helpers are bit-exact for it).
 
 ## The Auto-back gate
 
@@ -184,6 +192,16 @@ both drivers hold 60 fps on heavy-f1 and W2; CPU fans gave MoltenVK
 KK's CPU lead (against v0.15.3: KK -8.9 / -3.3 points of a core,
 MoltenVK -9.9 / -8.1), and C2 failed. KK keeps a 0.4-0.6 GB lower peak
 footprint and applies the NV2A LOD bias (MoltenVK drops it).
+
+**v0.16.7 check** (2026-12-07, M2 Ultra, Mesa 26.3.1, load 38-49, one
+run each): Auto stays MoltenVK. heavy-f1 at scale 3: both at the 60 fps
+cap (CAPPED, 2 pairs), KK with 1.9 ms/flip less idle (10.05 against
+11.97) and the same CPU and worst frame. Cold stream-e2 walk (async
+compile on): KK 5 of 10 post-load intervals with a frame over 50 ms
+(worst 535 ms, 2.2 s of driver pipeline time walking forward), MoltenVK
+2 (worst 299 ms, 0.44 s), so C2 fails again. nxdk_pgraph_tests match
+hardware equally on both. The bar to flip is a clear lead, and nothing
+here is one.
 
 ### What flips Auto back
 
@@ -229,13 +247,20 @@ to `XEMU_VK_DRIVER=moltenvk`).
   is inactive on M2); 2 and 6 cover Apple bugs and stay. Measure
   `MESA_KK_DISABLE_WORKAROUNDS=2,6,17` once, with per-arm caches (KK's
   pipeline hash ignores the set); decide only on 17. A default would go
-  in `main()` with overwrite 0.
+  in `main()` with overwrite 0. Mesa's staging/26.3 disables 17 and
+  reworks 10 (9f99055563, 2026-11-19), so 26.3.2 settles 17.
+- **Pins:** final tags only. `mesa-26.3.0-rc1` (v0.16's pin) is gone from
+  Mesa's repository, so an rc pin can become unrebuildable. Mesa 26.3.2
+  was due 2026-12-02 and was still untagged on 2026-12-07; staging/26.3
+  carries only workaround changes for KK, and Mesa main's KK work
+  (geometry shaders, the barrier rework) arrives with 27.0 (rc1
+  scheduled 2027-01-13).
 - **Limits and coverage:** `maxPushConstantsSize` 256 is exactly xemu's
   need; `maxMemoryAllocationCount` 4096 (count dedicated VMA allocations
   in the soak); 16-bit index out-of-bounds (workaround 13) is still open
-  upstream; KK #15998 (render-pass memory never reclaimed) needs the
-  30-minute footprint trace; only Apple8 (M2) on macOS 26.7.1 is
-  measured.
+  upstream; KK #15998 (render-pass memory never reclaimed; closed
+  upstream 2026-09-10) still needs the 30-minute footprint trace; only
+  Apple8 (M2) on macOS 26.7.1 is measured.
 - **Settled from source:** all three xemu command-buffer begins use
   ONE_TIME_SUBMIT, so KK's re-record penalty never applies; queries are
   read on the CPU (`vkGetQueryPoolResults` with WAIT) from a 4096-entry
