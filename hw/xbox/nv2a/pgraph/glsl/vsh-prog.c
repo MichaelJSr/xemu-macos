@@ -675,6 +675,7 @@ static const char* vsh_header =
      * rewrote fma(r, a, -1) > 0 into r * a > 1), so RCP/RCC rounded to
      * nearest on about half of all inputs. The division may be 1 ulp off
      * either way, so step both directions until r * a <= 1 < (r + ulp) * a.
+     * The residuals stay precise: a GL driver may split a plain fma.
      */
     "float rcpRoundTowardsZero(float src)\n"
     "{\n"
@@ -692,13 +693,18 @@ static const char* vsh_header =
     "  if (rb < 0x00800000u) {\n"
     "    return uintBitsToFloat(s);\n"
     "  }\n"
-    "  if (floatBitsToInt(fma(uintBitsToFloat(rb), a, -1.0)) > 0) {\n"
+    "  precise float e = fma(uintBitsToFloat(rb), a, -1.0);\n"
+    "  if (floatBitsToInt(e) > 0) {\n"
     "    rb -= 1u;\n"
-    "    if (floatBitsToInt(fma(uintBitsToFloat(rb), a, -1.0)) > 0) {\n"
+    "    precise float e2 = fma(uintBitsToFloat(rb), a, -1.0);\n"
+    "    if (floatBitsToInt(e2) > 0) {\n"
     "      rb -= 1u;\n"
     "    }\n"
-    "  } else if (floatBitsToInt(fma(uintBitsToFloat(rb + 1u), a, -1.0)) <= 0) {\n"
-    "    rb += 1u;\n"
+    "  } else {\n"
+    "    precise float e3 = fma(uintBitsToFloat(rb + 1u), a, -1.0);\n"
+    "    if (floatBitsToInt(e3) <= 0) {\n"
+    "      rb += 1u;\n"
+    "    }\n"
     "  }\n"
     "  return uintBitsToFloat(s | rb);\n"
     "}\n"
