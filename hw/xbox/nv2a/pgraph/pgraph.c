@@ -717,7 +717,7 @@ void nv2a_release_framebuffer_surface(void)
     qatomic_set_mb(&pg->framebuffer_in_use, false);
     if (qatomic_read(&pg->renderer_switch_phase) ==
         PGRAPH_RENDERER_SWITCH_PHASE_REQUESTED) {
-        qemu_mutex_lock(&d->pfifo.lock);
+        nv2a_pfifo_lock_ext(d);
         pfifo_kick(d);
         qemu_mutex_unlock(&d->pfifo.lock);
     }
@@ -2480,6 +2480,7 @@ DEF_METHOD_INC(NV097, SET_SPECULAR_PARAMS)
 {
     int slot = (method - NV097_SET_SPECULAR_PARAMS) / 4;
     pg->specular_params[slot] = *(float *)&parameter;
+    pgraph_mark_uniforms_dirty(pg);
 }
 
 DEF_METHOD_INC(NV097, SET_SCENE_AMBIENT_COLOR)
@@ -2755,11 +2756,13 @@ DEF_METHOD_INC(NV097, SET_LIGHT_AMBIENT_COLOR)
             NV097_SET_LIGHT_INFINITE_HALF_VECTOR + 8:
         part -= NV097_SET_LIGHT_INFINITE_HALF_VECTOR / 4;
         pg->light_infinite_half_vector[slot][part] = *(float*)&parameter;
+        pgraph_mark_uniforms_dirty(pg);
         break;
     case NV097_SET_LIGHT_INFINITE_DIRECTION ...
             NV097_SET_LIGHT_INFINITE_DIRECTION + 8:
         part -= NV097_SET_LIGHT_INFINITE_DIRECTION / 4;
         pg->light_infinite_direction[slot][part] = *(float*)&parameter;
+        pgraph_mark_uniforms_dirty(pg);
         break;
     case NV097_SET_LIGHT_SPOT_FALLOFF ...
             NV097_SET_LIGHT_SPOT_FALLOFF + 8:
@@ -2779,11 +2782,13 @@ DEF_METHOD_INC(NV097, SET_LIGHT_AMBIENT_COLOR)
             NV097_SET_LIGHT_LOCAL_POSITION + 8:
         part -= NV097_SET_LIGHT_LOCAL_POSITION / 4;
         pg->light_local_position[slot][part] = *(float*)&parameter;
+        pgraph_mark_uniforms_dirty(pg);
         break;
     case NV097_SET_LIGHT_LOCAL_ATTENUATION ...
             NV097_SET_LIGHT_LOCAL_ATTENUATION + 8:
         part -= NV097_SET_LIGHT_LOCAL_ATTENUATION / 4;
         pg->light_local_attenuation[slot][part] = *(float*)&parameter;
+        pgraph_mark_uniforms_dirty(pg);
         break;
     default:
         assert(!"Invalid light source prop or unhandled back light prop");
@@ -3668,6 +3673,7 @@ DEF_METHOD_INC(NV097, SET_SPECULAR_PARAMS_BACK)
 {
     int slot = (method - NV097_SET_SPECULAR_PARAMS_BACK) / 4;
     pg->specular_params_back[slot] = *(float *)&parameter;
+    pgraph_mark_uniforms_dirty(pg);
 }
 
 DEF_METHOD(NV097, SET_SHADER_CLIP_PLANE_MODE)

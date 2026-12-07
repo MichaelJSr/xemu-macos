@@ -31,8 +31,10 @@ static enum MaterialColorSource get_back_color_material_src(uint32_t csv0_c,
                                                             uint32_t mask)
 {
     unsigned int src = GET_MASK(csv0_c, mask);
-    assert(src <= MATERIAL_COLOR_SRC_SPECULAR);
-    return (enum MaterialColorSource)src;
+    /* A guest-written 2-bit field: 3 shades as MATERIAL does (the front
+     * sources' vertex_color_factor default), so give it MATERIAL's key. */
+    return src <= MATERIAL_COLOR_SRC_SPECULAR ? (enum MaterialColorSource)src :
+                                                MATERIAL_COLOR_SRC_MATERIAL;
 }
 
 static void set_fixed_function_vsh_state(PGRAPHState *pg,

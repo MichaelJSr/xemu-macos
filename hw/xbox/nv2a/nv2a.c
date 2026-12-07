@@ -869,7 +869,7 @@ static const VMStateDescription vmstate_nv2a_pgraph_methods = {
                            NV2A_MAX_TEXTURES),
         /* Was pgraph.material_alpha, now ltctxa[CM_COL].w (upstream's
          * two-sided lighting); kept so the stream stays v0.16's. */
-        VMSTATE_UINT32(pgraph.material_alpha_vmstate, NV2AState),
+        VMSTATE_NV2A_FLOATS(pgraph.material_alpha_vmstate),
         VMSTATE_NV2A_FLOATS(pgraph.light_infinite_half_vector),
         VMSTATE_NV2A_FLOATS(pgraph.light_infinite_direction),
         VMSTATE_NV2A_FLOATS(pgraph.light_local_position),

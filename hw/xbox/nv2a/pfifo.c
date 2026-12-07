@@ -119,7 +119,8 @@ void pfifo_kick(NV2AState *d)
      * full set when adding one): pfifo_write,
      * the pgraph/{gl,vk}/{surface,display,renderer,reports}.c paths,
      * nv2a.c:nv2a_unlock_fifo, pgraph.c:pgraph_write /
-     * do_wait_for_renderer_switch, user.c:user_write and
+     * do_wait_for_renderer_switch / nv2a_release_framebuffer_surface,
+     * user.c:user_write and
      * pfifo_put_doorbell. The
      * PGRAPH-lockless audit (docs/Finished/pgraph-lockless-audit.md)
      * re-verified
