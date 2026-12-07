@@ -80,6 +80,31 @@ static void get_flat_shade_op(PGRAPHState *pg, bool *flat, bool *last_vertex)
                                 NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX_LAST;
 }
 
+/*
+ * A driver without fillModeNonSolid (KosmicKrisp) fills every triangle
+ * whatever polygonMode says (create_pipeline), so line- and point-mode
+ * triangle lists, strips and fans become CPU-built line lists of each
+ * triangle's edges and point lists of its vertices (a point-mode list
+ * draws natively as points).
+ */
+static bool polygon_mode_on_cpu(PGRAPHVkState *r, int primitive_mode,
+                                int polygon_mode)
+{
+    if (r->enabled_physical_device_features.fillModeNonSolid ||
+        polygon_mode == POLY_MODE_FILL) {
+        return false;
+    }
+    switch (primitive_mode) {
+    case PRIM_TYPE_TRIANGLES:
+        return polygon_mode == POLY_MODE_LINE;
+    case PRIM_TYPE_TRIANGLE_STRIP:
+    case PRIM_TYPE_TRIANGLE_FAN:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* From the draw's geometry state and init-time renderer fields only */
 static VkPrimitiveTopology get_primitive_topology(PGRAPHVkState *r,
                                                   const GeomState *geom)
@@ -89,6 +114,11 @@ static VkPrimitiveTopology get_primitive_topology(PGRAPHVkState *r,
 
     // TODO: MoltenVK Fix: change this when there's a better solution for MoltenVK.
     if (!r->supports_geometry_shaders) {
+        if (polygon_mode_on_cpu(r, primitive_mode, polygon_mode)) {
+            return polygon_mode == POLY_MODE_LINE ?
+                       VK_PRIMITIVE_TOPOLOGY_LINE_LIST :
+                       VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+        }
         switch (primitive_mode) {
         case PRIM_TYPE_LINE_LOOP:
             return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
@@ -193,6 +223,10 @@ static bool draw_needs_primitive_emulation(PGRAPHState *pg)
         return false;
     }
 
+    if (polygon_mode_on_cpu(r, primitive_mode, polygon_mode)) {
+        return true;
+    }
+
     bool flat, last_vertex;
     get_flat_shade_op(pg, &flat, &last_vertex);
 
@@ -217,6 +251,13 @@ static size_t get_max_emulated_index_count(PGRAPHState *pg, uint32_t in_count)
     int polygon_mode = GET_MASK(pgraph_reg_r(pg, NV_PGRAPH_SETUPRASTER),
                                 NV_PGRAPH_SETUPRASTER_FRONTFACEMODE);
     int primitive_mode = pg->primitive_mode;
+    /* Three edges, six indices, per triangle outlined on the CPU */
+    size_t tri_indices =
+        polygon_mode == POLY_MODE_LINE &&
+                polygon_mode_on_cpu(pg->vk_renderer_state, primitive_mode,
+                                    polygon_mode) ?
+            6 :
+            3;
 
     size_t result = 0;
     switch (primitive_mode) {
@@ -246,10 +287,10 @@ static size_t get_max_emulated_index_count(PGRAPHState *pg, uint32_t in_count)
         break;
     }
     case PRIM_TYPE_TRIANGLES:
-        result = in_count;
+        result = in_count / 3 * tri_indices;
         break;
     case PRIM_TYPE_TRIANGLE_STRIP:
-        result = in_count >= 3 ? (in_count - 2) * 3 : 0;
+        result = in_count >= 3 ? (in_count - 2) * tri_indices : 0;
         break;
     case PRIM_TYPE_POLYGON:
         if (polygon_mode == POLY_MODE_FILL) {
@@ -261,7 +302,7 @@ static size_t get_max_emulated_index_count(PGRAPHState *pg, uint32_t in_count)
         }
         break;
     case PRIM_TYPE_TRIANGLE_FAN:
-        result = in_count >= 3 ? (in_count - 2) * 3 : 0;
+        result = in_count >= 3 ? (in_count - 2) * tri_indices : 0;
         break;
     default:
         result = 0;
@@ -294,12 +335,24 @@ static size_t build_emulated_indices(PGRAPHState *pg, const uint32_t *in,
                                      uint32_t start, uint32_t count,
                                      uint32_t *out)
 {
-    int polygon_mode = GET_MASK(pgraph_reg_r(pg, NV_PGRAPH_SETUPRASTER),
-                                NV_PGRAPH_SETUPRASTER_FRONTFACEMODE);
+    uint32_t setupraster = pgraph_reg_r(pg, NV_PGRAPH_SETUPRASTER);
+    int polygon_mode =
+        GET_MASK(setupraster, NV_PGRAPH_SETUPRASTER_FRONTFACEMODE);
     int primitive_mode = pg->primitive_mode;
     bool flat, last_vertex;
     get_flat_shade_op(pg, &flat, &last_vertex);
+    bool outline = polygon_mode == POLY_MODE_LINE &&
+                   polygon_mode_on_cpu(pg->vk_renderer_state, primitive_mode,
+                                       polygon_mode);
     size_t j = 0;
+
+    /* Lines are never culled; outlines lose one-sided culling (no facing
+     * without the transformed vertices), but not culling of both sides. */
+    if (outline && (setupraster & NV_PGRAPH_SETUPRASTER_CULLENABLE) &&
+        GET_MASK(setupraster, NV_PGRAPH_SETUPRASTER_CULLCTRL) ==
+            NV_PGRAPH_SETUPRASTER_CULLCTRL_FRONT_AND_BACK) {
+        return 0;
+    }
 
 #define IDX(k) (in ? in[(k)] : start + (k))
 #define EMIT2(a, b)     \
@@ -319,6 +372,17 @@ static size_t build_emulated_indices(PGRAPHState *pg, const uint32_t *in,
         out[j++] = (b);   \
         out[j++] = (c);   \
         out[j++] = (d);   \
+    } while (0)
+/* A triangle, or its three edges from the same first vertex */
+#define EMIT_TRI(a, b, c)    \
+    do {                     \
+        if (outline) {       \
+            EMIT2((a), (b)); \
+            EMIT2((b), (c)); \
+            EMIT2((c), (a)); \
+        } else {             \
+            EMIT3(a, b, c);  \
+        }                    \
     } while (0)
 
     bool fan = is_fan_draw(primitive_mode, polygon_mode);
@@ -342,11 +406,11 @@ static size_t build_emulated_indices(PGRAPHState *pg, const uint32_t *in,
                     /* (v[i+1], v[i+2], v0), the Vulkan order and winding */
                     uint32_t a = IDX(i + 1), b = IDX(i + 2), c = IDX(first);
                     if (flat && primitive_mode == PRIM_TYPE_POLYGON) {
-                        EMIT3(c, a, b);
+                        EMIT_TRI(c, a, b);
                     } else if (last_vertex) {
-                        EMIT3(b, c, a);
+                        EMIT_TRI(b, c, a);
                     } else {
-                        EMIT3(a, b, c);
+                        EMIT_TRI(a, b, c);
                     }
                 } else {
                     /* (v[i], v[i+1], v[i+2]), odd ones (v[i], v[i+2],
@@ -354,11 +418,11 @@ static size_t build_emulated_indices(PGRAPHState *pg, const uint32_t *in,
                     uint32_t a = IDX(i), b = IDX(i + 1), c = IDX(i + 2);
                     bool odd = (i - first) & 1;
                     if (!last_vertex) {
-                        EMIT3(a, odd ? c : b, odd ? b : c);
+                        EMIT_TRI(a, odd ? c : b, odd ? b : c);
                     } else if (odd) {
-                        EMIT3(c, b, a);
+                        EMIT_TRI(c, b, a);
                     } else {
-                        EMIT3(c, a, b);
+                        EMIT_TRI(c, a, b);
                     }
                 }
             }
@@ -435,15 +499,15 @@ static size_t build_emulated_indices(PGRAPHState *pg, const uint32_t *in,
         }
         break;
     case PRIM_TYPE_TRIANGLES:
-        /* Only a last-vertex flat list comes here */
+        /* A last-vertex flat list, or one outlined on the CPU */
         for (uint32_t i = 0; i + 2 < count; i += 3) {
             uint32_t v0 = IDX(i);
             uint32_t v1 = IDX(i + 1);
             uint32_t v2 = IDX(i + 2);
             if (last_vertex) {
-                EMIT3(v2, v0, v1);
+                EMIT_TRI(v2, v0, v1);
             } else {
-                EMIT3(v0, v1, v2);
+                EMIT_TRI(v0, v1, v2);
             }
         }
         break;
@@ -452,6 +516,7 @@ static size_t build_emulated_indices(PGRAPHState *pg, const uint32_t *in,
     }
 
 out:
+#undef EMIT_TRI
 #undef EMIT4
 #undef EMIT3
 #undef EMIT2
