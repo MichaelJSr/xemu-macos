@@ -1159,6 +1159,20 @@ static MString* psh_convert(struct PixelShader *ps)
     }
 
     MString *clip = mstring_new();
+    if (ps->state->use_hw_depth && ps->state->z_perspective) {
+        /* triMZ for w-buffering without a geometry shader: the screen
+         * gradient of 1/w, which gl_FragCoord.w interpolates linearly, per
+         * guest pixel. Taken before the window clip discards any lane of
+         * the quad. */
+        mstring_append(
+            clip,
+            "vec2 hw_dw = vec2(dFdx(gl_FragCoord.w), dFdy(gl_FragCoord.w))"
+            " * surfaceScale;\n"
+            "float hw_triMZ = max(abs(hw_dw.x), abs(hw_dw.y));\n"
+            "if ((floatBitsToUint(hw_triMZ) & 0x7FFFFFFFu) >= 0x7F800000u) {\n"
+            "  hw_triMZ = 0.0;\n"
+            "}\n");
+    }
     mstring_append_fmt(clip, "/*  Window-clip (%slusive) */\n",
                        ps->state->window_clip_exclusive ? "Exc" : "Inc");
     if (!ps->state->window_clip_exclusive) {
@@ -1185,7 +1199,25 @@ static MString* psh_convert(struct PixelShader *ps)
     }
 
     // TODO: MoltenVK Fix: change this when there's a better solution for MoltenVK.
-    if (ps->state->use_hw_depth) {
+    if (ps->state->use_hw_depth && ps->state->z_perspective) {
+        /* The w-buffer value is the perspective-correct w, the reciprocal
+         * of gl_FragCoord.w (gl_Position.w is the vertex's clamped w), with
+         * the offset and the guards of the triMZ path below. NaN by its
+         * bit pattern, which no fast-math compiler folds. */
+        mstring_append(
+            clip,
+            "float zvalue = 1.0 / gl_FragCoord.w;\n"
+            "if (zvalue > 0.0) {\n"
+            "  float zslopeofs = depthFactor*hw_triMZ*zvalue*zvalue;\n"
+            "  zvalue += depthOffset;\n"
+            "  zvalue += zslopeofs;\n"
+            "} else {\n"
+            "  zvalue = uintBitsToFloat(0x7F7FFFFFu);\n"
+            "}\n"
+            "if ((floatBitsToUint(zvalue) & 0x7FFFFFFFu) > 0x7F800000u) {\n"
+            "  zvalue = uintBitsToFloat(0x7F7FFFFFu);\n"
+            "}\n");
+    } else if (ps->state->use_hw_depth) {
         /* When Geometry Shaders are unavailable (e.g. MoltenVK), vtxPos0/1/2
          * and triMZ cannot be correctly computed per-triangle. Fall back to
          * hardware-interpolated depth from gl_FragCoord.z, scaled to the
