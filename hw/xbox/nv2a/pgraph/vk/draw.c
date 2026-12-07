@@ -61,6 +61,25 @@ static bool is_fan_draw(int primitive_mode, int polygon_mode)
             polygon_mode == POLY_MODE_FILL);
 }
 
+/*
+ * Flat shading without geometry shaders (Apple drivers). Metal, like
+ * Vulkan's default, takes a triangle's or line's flat attributes from its
+ * first vertex. NV2A takes a triangle's from its first or last vertex
+ * (FLAT_SHADE_OP; for a fan triangle (v[i+1], v[i+2], v0) those are v[i+1]
+ * and v[i+2]), a polygon's from v0 and a quad's from v3, whichever op is
+ * set. The CPU-built index lists put that vertex first; a last-vertex
+ * triangle list or strip is rebuilt as a rotated triangle list.
+ */
+static void get_flat_shade_op(PGRAPHState *pg, bool *flat, bool *last_vertex)
+{
+    uint32_t control_3 = pgraph_reg_r(pg, NV_PGRAPH_CONTROL_3);
+    *flat = GET_MASK(control_3, NV_PGRAPH_CONTROL_3_SHADEMODE) ==
+            NV_PGRAPH_CONTROL_3_SHADEMODE_FLAT;
+    *last_vertex = *flat && GET_MASK(control_3,
+                                     NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX) ==
+                                NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX_LAST;
+}
+
 /* From the draw's geometry state and init-time renderer fields only */
 static VkPrimitiveTopology get_primitive_topology(PGRAPHVkState *r,
                                                   const GeomState *geom)
@@ -75,7 +94,6 @@ static VkPrimitiveTopology get_primitive_topology(PGRAPHVkState *r,
             return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
         case PRIM_TYPE_QUADS:
         case PRIM_TYPE_QUAD_STRIP:
-        case PRIM_TYPE_TRIANGLES:
             if (polygon_mode == POLY_MODE_FILL) {
                 return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
             } else if (polygon_mode == POLY_MODE_LINE) {
@@ -83,6 +101,17 @@ static VkPrimitiveTopology get_primitive_topology(PGRAPHVkState *r,
             } else {
                 return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
             }
+        case PRIM_TYPE_TRIANGLES:
+            /* Line mode outlines each triangle through polygonMode, as
+             * the CPU-built fans do. */
+            return polygon_mode == POLY_MODE_POINT ?
+                       VK_PRIMITIVE_TOPOLOGY_POINT_LIST :
+                       VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        case PRIM_TYPE_TRIANGLE_STRIP:
+            if (!geom->smooth_shading && !geom->first_vertex_is_provoking) {
+                return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            }
+            break;
         case PRIM_TYPE_POLYGON:
             if (polygon_mode == POLY_MODE_LINE) {
                 return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
@@ -164,20 +193,18 @@ static bool draw_needs_primitive_emulation(PGRAPHState *pg)
         return false;
     }
 
+    bool flat, last_vertex;
+    get_flat_shade_op(pg, &flat, &last_vertex);
+
     switch (primitive_mode) {
     case PRIM_TYPE_LINE_LOOP:
     case PRIM_TYPE_QUADS:
     case PRIM_TYPE_QUAD_STRIP:
         return true;
-    case PRIM_TYPE_TRIANGLES: {
-        // MoltenVK lacks reliable support for VK_EXT_provoking_vertex.
-        // We detect the expected provoking vertex behavior from hardware
-        // registers to emulate the vertex rotation on the CPU later if needed.
-        bool first_vertex = (pgraph_reg_r(pg, NV_PGRAPH_CONTROL_3) &
-                             NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX) ==
-                            NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX_FIRST;
-        return first_vertex;
-    }
+    case PRIM_TYPE_TRIANGLES:
+        return last_vertex && polygon_mode != POLY_MODE_POINT;
+    case PRIM_TYPE_TRIANGLE_STRIP:
+        return last_vertex;
     case PRIM_TYPE_POLYGON:
         return polygon_mode == POLY_MODE_LINE;
     default:
@@ -221,6 +248,9 @@ static size_t get_max_emulated_index_count(PGRAPHState *pg, uint32_t in_count)
     case PRIM_TYPE_TRIANGLES:
         result = in_count;
         break;
+    case PRIM_TYPE_TRIANGLE_STRIP:
+        result = in_count >= 3 ? (in_count - 2) * 3 : 0;
+        break;
     case PRIM_TYPE_POLYGON:
         if (polygon_mode == POLY_MODE_FILL) {
             result = in_count >= 3 ? (in_count - 2) * 3 : 0;
@@ -252,14 +282,26 @@ static uint32_t *get_emulated_indices_buf(PGRAPHVkState *r, size_t count)
     return r->emulated_indices_buf;
 }
 
-static size_t build_emulated_indices_from_array(PGRAPHState *pg, uint32_t start,
-                                                uint32_t count, uint32_t *out)
+/*
+ * The index list of a draw that needs primitive emulation: vertex k of the
+ * draw is in[k] (inline elements) or start + k (arrays). Quads split along
+ * the hardware's diagonal (v0-v2; v1-v2 for a quad strip's quad) unless
+ * flat shading needs v3 first in both triangles, which takes the other
+ * diagonal: same pixels for a parallelogram, interpolation differs only
+ * where the quad's attributes aren't affine over it.
+ */
+static size_t build_emulated_indices(PGRAPHState *pg, const uint32_t *in,
+                                     uint32_t start, uint32_t count,
+                                     uint32_t *out)
 {
     int polygon_mode = GET_MASK(pgraph_reg_r(pg, NV_PGRAPH_SETUPRASTER),
                                 NV_PGRAPH_SETUPRASTER_FRONTFACEMODE);
     int primitive_mode = pg->primitive_mode;
+    bool flat, last_vertex;
+    get_flat_shade_op(pg, &flat, &last_vertex);
     size_t j = 0;
 
+#define IDX(k) (in ? in[(k)] : start + (k))
 #define EMIT2(a, b)     \
     do {                \
         out[j++] = (a); \
@@ -279,11 +321,48 @@ static size_t build_emulated_indices_from_array(PGRAPHState *pg, uint32_t start,
         out[j++] = (d);   \
     } while (0)
 
-    if (is_fan_draw(primitive_mode, polygon_mode)) {
-        /* Fan triangle i is (v[i+1], v[i+2], v0), the Vulkan order:
-         * same winding, same provoking vertex. */
-        for (uint32_t i = 0; i + 2 < count; i++) {
-            EMIT3(start + i + 1, start + i + 2, start);
+    bool fan = is_fan_draw(primitive_mode, polygon_mode);
+    if (fan || primitive_mode == PRIM_TYPE_TRIANGLE_STRIP) {
+        /*
+         * The native path enables primitive restart for fans and strips,
+         * so a 0xFFFFFFFF element starts a new one here too.
+         */
+        uint32_t first = 0;
+        while (first < count) {
+            uint32_t end = first;
+            if (in) {
+                while (end < count && in[end] != 0xFFFFFFFF) {
+                    end++;
+                }
+            } else {
+                end = count;
+            }
+            for (uint32_t i = first; i + 2 < end; i++) {
+                if (fan) {
+                    /* (v[i+1], v[i+2], v0), the Vulkan order and winding */
+                    uint32_t a = IDX(i + 1), b = IDX(i + 2), c = IDX(first);
+                    if (flat && primitive_mode == PRIM_TYPE_POLYGON) {
+                        EMIT3(c, a, b);
+                    } else if (last_vertex) {
+                        EMIT3(b, c, a);
+                    } else {
+                        EMIT3(a, b, c);
+                    }
+                } else {
+                    /* (v[i], v[i+1], v[i+2]), odd ones (v[i], v[i+2],
+                     * v[i+1]): the Vulkan order and winding */
+                    uint32_t a = IDX(i), b = IDX(i + 1), c = IDX(i + 2);
+                    bool odd = (i - first) & 1;
+                    if (!last_vertex) {
+                        EMIT3(a, odd ? c : b, odd ? b : c);
+                    } else if (odd) {
+                        EMIT3(c, b, a);
+                    } else {
+                        EMIT3(c, a, b);
+                    }
+                }
+            }
+            first = end + 1;
         }
         goto out;
     }
@@ -295,23 +374,32 @@ static size_t build_emulated_indices_from_array(PGRAPHState *pg, uint32_t start,
             break;
         }
         for (uint32_t i = 0; i < count - 1; i++) {
-            EMIT2(start + i, start + i + 1);
+            EMIT2(IDX(i), IDX(i + 1));
         }
-        EMIT2(start + count - 1, start);
+        EMIT2(IDX(count - 1), IDX(0));
         break;
     case PRIM_TYPE_QUADS:
         for (uint32_t i = 0; i + 3 < count; i += 4) {
-            uint32_t v0 = start + i;
-            uint32_t v1 = start + i + 1;
-            uint32_t v2 = start + i + 2;
-            uint32_t v3 = start + i + 3;
+            uint32_t v0 = IDX(i);
+            uint32_t v1 = IDX(i + 1);
+            uint32_t v2 = IDX(i + 2);
+            uint32_t v3 = IDX(i + 3);
             if (polygon_mode == POLY_MODE_FILL) {
-                EMIT3(v0, v1, v3);
-                EMIT3(v1, v2, v3);
+                if (flat) {
+                    EMIT3(v3, v0, v1);
+                    EMIT3(v3, v1, v2);
+                } else {
+                    EMIT3(v1, v2, v0);
+                    EMIT3(v2, v3, v0);
+                }
             } else if (polygon_mode == POLY_MODE_LINE) {
                 EMIT2(v0, v1);
                 EMIT2(v1, v2);
-                EMIT2(v2, v3);
+                if (flat) {
+                    EMIT2(v3, v2);
+                } else {
+                    EMIT2(v2, v3);
+                }
                 EMIT2(v3, v0);
             } else {
                 EMIT4(v0, v1, v2, v3);
@@ -320,16 +408,25 @@ static size_t build_emulated_indices_from_array(PGRAPHState *pg, uint32_t start,
         break;
     case PRIM_TYPE_QUAD_STRIP:
         for (uint32_t i = 0; i + 3 < count; i += 2) {
-            uint32_t v0 = start + i;
-            uint32_t v1 = start + i + 1;
-            uint32_t v2 = start + i + 2;
-            uint32_t v3 = start + i + 3;
+            uint32_t v0 = IDX(i);
+            uint32_t v1 = IDX(i + 1);
+            uint32_t v2 = IDX(i + 2);
+            uint32_t v3 = IDX(i + 3);
             if (polygon_mode == POLY_MODE_FILL) {
-                EMIT3(v0, v1, v3);
-                EMIT3(v0, v3, v2);
+                if (flat) {
+                    EMIT3(v3, v0, v1);
+                    EMIT3(v3, v2, v0);
+                } else {
+                    EMIT3(v0, v1, v2);
+                    EMIT3(v2, v1, v3);
+                }
             } else if (polygon_mode == POLY_MODE_LINE) {
                 EMIT2(v0, v1);
-                EMIT2(v1, v3);
+                if (flat) {
+                    EMIT2(v3, v1);
+                } else {
+                    EMIT2(v1, v3);
+                }
                 EMIT2(v3, v2);
                 EMIT2(v2, v0);
             } else {
@@ -337,23 +434,19 @@ static size_t build_emulated_indices_from_array(PGRAPHState *pg, uint32_t start,
             }
         }
         break;
-    case PRIM_TYPE_TRIANGLES: {
-        bool first_vertex = (pgraph_reg_r(pg, NV_PGRAPH_CONTROL_3) &
-                             NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX) ==
-                            NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX_FIRST;
-        if (first_vertex && polygon_mode == POLY_MODE_FILL) {
-            // Emulate provoking vertex = first (required by Xbox) on macOS by
-            // rotating the indices manually since Apple's Metal API lacks
-            // provoking vertex control.
-            for (uint32_t i = 0; i + 2 < count; i += 3) {
-                uint32_t v0 = start + i;
-                uint32_t v1 = start + i + 1;
-                uint32_t v2 = start + i + 2;
-                EMIT3(v1, v2, v0);
+    case PRIM_TYPE_TRIANGLES:
+        /* Only a last-vertex flat list comes here */
+        for (uint32_t i = 0; i + 2 < count; i += 3) {
+            uint32_t v0 = IDX(i);
+            uint32_t v1 = IDX(i + 1);
+            uint32_t v2 = IDX(i + 2);
+            if (last_vertex) {
+                EMIT3(v2, v0, v1);
+            } else {
+                EMIT3(v0, v1, v2);
             }
         }
         break;
-    }
     default:
         break;
     }
@@ -362,7 +455,14 @@ out:
 #undef EMIT4
 #undef EMIT3
 #undef EMIT2
+#undef IDX
     return j;
+}
+
+static size_t build_emulated_indices_from_array(PGRAPHState *pg, uint32_t start,
+                                                uint32_t count, uint32_t *out)
+{
+    return build_emulated_indices(pg, NULL, start, count, out);
 }
 
 static size_t build_emulated_indices_from_elements(PGRAPHState *pg,
@@ -370,122 +470,7 @@ static size_t build_emulated_indices_from_elements(PGRAPHState *pg,
                                                    uint32_t in_count,
                                                    uint32_t *out)
 {
-    int polygon_mode = GET_MASK(pgraph_reg_r(pg, NV_PGRAPH_SETUPRASTER),
-                                NV_PGRAPH_SETUPRASTER_FRONTFACEMODE);
-    int primitive_mode = pg->primitive_mode;
-    size_t j = 0;
-
-#define EMIT2(a, b)     \
-    do {                \
-        out[j++] = (a); \
-        out[j++] = (b); \
-    } while (0)
-#define EMIT3(a, b, c)  \
-    do {                \
-        out[j++] = (a); \
-        out[j++] = (b); \
-        out[j++] = (c); \
-    } while (0)
-#define EMIT4(a, b, c, d) \
-    do {                  \
-        out[j++] = (a);   \
-        out[j++] = (b);   \
-        out[j++] = (c);   \
-        out[j++] = (d);   \
-    } while (0)
-
-    if (is_fan_draw(primitive_mode, polygon_mode)) {
-        /*
-         * Fan triangle i is (v[i+1], v[i+2], v0), the Vulkan order. The
-         * native path enabled primitive restart for fans, so a
-         * 0xFFFFFFFF index starts a new fan here too.
-         */
-        uint32_t first = 0;
-        while (first < in_count) {
-            uint32_t end = first;
-            while (end < in_count && in[end] != 0xFFFFFFFF) {
-                end++;
-            }
-            for (uint32_t i = first; i + 2 < end; i++) {
-                EMIT3(in[i + 1], in[i + 2], in[first]);
-            }
-            first = end + 1;
-        }
-        goto out;
-    }
-
-    switch (primitive_mode) {
-    case PRIM_TYPE_LINE_LOOP:
-    case PRIM_TYPE_POLYGON:
-        if (in_count <= 1) {
-            break;
-        }
-        for (uint32_t i = 0; i < in_count - 1; i++) {
-            EMIT2(in[i], in[i + 1]);
-        }
-        EMIT2(in[in_count - 1], in[0]);
-        break;
-    case PRIM_TYPE_QUADS:
-        for (uint32_t i = 0; i + 3 < in_count; i += 4) {
-            uint32_t v0 = in[i];
-            uint32_t v1 = in[i + 1];
-            uint32_t v2 = in[i + 2];
-            uint32_t v3 = in[i + 3];
-            if (polygon_mode == POLY_MODE_FILL) {
-                EMIT3(v0, v1, v3);
-                EMIT3(v1, v2, v3);
-            } else if (polygon_mode == POLY_MODE_LINE) {
-                EMIT2(v0, v1);
-                EMIT2(v1, v2);
-                EMIT2(v2, v3);
-                EMIT2(v3, v0);
-            } else {
-                EMIT4(v0, v1, v2, v3);
-            }
-        }
-        break;
-    case PRIM_TYPE_QUAD_STRIP:
-        for (uint32_t i = 0; i + 3 < in_count; i += 2) {
-            uint32_t v0 = in[i];
-            uint32_t v1 = in[i + 1];
-            uint32_t v2 = in[i + 2];
-            uint32_t v3 = in[i + 3];
-            if (polygon_mode == POLY_MODE_FILL) {
-                EMIT3(v0, v1, v3);
-                EMIT3(v0, v3, v2);
-            } else if (polygon_mode == POLY_MODE_LINE) {
-                EMIT2(v0, v1);
-                EMIT2(v1, v3);
-                EMIT2(v3, v2);
-                EMIT2(v2, v0);
-            } else {
-                EMIT4(v0, v1, v2, v3);
-            }
-        }
-        break;
-    case PRIM_TYPE_TRIANGLES: {
-        bool first_vertex = (pgraph_reg_r(pg, NV_PGRAPH_CONTROL_3) &
-                             NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX) ==
-                            NV_PGRAPH_CONTROL_3_PROVOKING_VERTEX_FIRST;
-        if (first_vertex && polygon_mode == POLY_MODE_FILL) {
-            // Emulate provoking vertex = first (required by Xbox) on macOS by
-            // rotating the indices manually since Apple's Metal API lacks
-            // provoking vertex control.
-            for (uint32_t i = 0; i + 2 < in_count; i += 3) {
-                EMIT3(in[i + 1], in[i + 2], in[i]);
-            }
-        }
-        break;
-    }
-    default:
-        break;
-    }
-
-out:
-#undef EMIT4
-#undef EMIT3
-#undef EMIT2
-    return j;
+    return build_emulated_indices(pg, in, 0, in_count, out);
 }
 
 static void pipeline_cache_entry_init(Lru *lru, LruNode *node,
