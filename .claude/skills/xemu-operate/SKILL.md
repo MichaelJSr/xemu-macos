@@ -319,6 +319,23 @@ release's.
 - `probe-run.sh` refuter soaks; `pgo-train.py` on a retrain (then
   goldens,d98); `bench-det.py --timeline` for boot-path work; the KK
   Auto-back gate (`docs/kosmickrisp.md`).
+- **nxdk_pgraph_tests** (abaire's hardware-verified NV2A tests): a
+  one-time check for renderer accuracy work, not a standing gate.
+  `python3 -I scripts/pgraph-tests.py setup` fills
+  `~/Library/Caches/xemu-pgraph-tests` once (venv, the latest test ISO,
+  extract-xiso, the HW goldens; `--upstream <commit>` adds upstream
+  xemu's own results). `pgraph-tests.py run /tmp/e.app --out
+  /tmp/pgt-new` runs the 37 suites renderer work touches (~1700 tests,
+  ~11 min at load ~40; `--suites rest`, the other ~3500, ~18 min;
+  `--suite`, `--kk`, `--env`, `--set`) and grades them against the
+  goldens; `compare /tmp/pgt-new --vs /tmp/pgt-base` (or `--vs
+  upstream`) adds the other arm and what got worse or better. Read the
+  SAME+CLOSE counts relatively: upstream's own run differs from HW in
+  over half its images. Two traps the script avoids and a hand run must
+  too: `perf.async_pipeline_compile=false` (async skips a test's one draw
+  while its pipeline compiles: 353 of 2061 images changed), and a
+  private `XEMU_BASE_PATH` (in the bench cache, the tests' surface_scale
+  1 keys push Azurik's out of the prewarm manifests).
 
 ### Scripts
 
@@ -328,6 +345,7 @@ release's.
 | `bench-abx.sh <tag> [pairs] [secs] [out] --b-app P --e-app P` | The windowed A/B (`--app P` for both): `--b-env/--e-env`, `--b-set/--e-set`, `--one-warmup`, `--isolate-caches`, `--cap-fps N`; pairs B,E then E,B; the receipt (`bench-receipt.py`) has `binary.arms`, `cache_isolation` and `headroom`. Exit 3 = artifact |
 | `cast-probe.py --app P [--walk] [--windowed] [--base D] [--keep D] [--set K=V] [VAR=V…]` | First-use probe in real time: Azurik's fire-armor cast in `vanilla-rz-w1-dark` (D98), or `--walk` (stream-e2 forward then back: TB-flush deltas, a scored screendump, KK's C2 count). Exit 3 = artifact |
 | `azurik-pack.py NAME=APP …` | The Modkit's packs on `AZURIK_FX` (`--list`, `--cases`, `--all`, `--renderer`, `--dsp`): `tests/azurik/README.md` |
+| `pgraph-tests.py setup`, `run APP --out D`, `compare RUN [--vs RUN\|upstream]` | nxdk_pgraph_tests against the HW goldens (Pre-release and on demand): downloads cached in `~/Library/Caches/xemu-pgraph-tests`, sha256 recorded; APP a bundle clone or bare binary; async compile off and a private `XEMU_BASE_PATH` per run; SAME/CLOSE/DIFF per image, per suite, worse/better than the other arm. Exit 1 only on a harness failure |
 | `[PROBE_CYCLES=N] probe-run.sh <app> <out> <tag[,tag…]> [dwell=80] [K=V…]` | Windowed dwell per load, atexit dumps. Refuter soak: `PROBE_CYCLES=3 … azurik-heavy-f1,vm-20260704032357 10 XEMU_SUBPAGE_FAST_REFUTE=1` (exit 1 dead or failed load, 3 a nonzero `VIOLATIONS=`) |
 | `score_shot.py <png>`, `--diff A B` | Magenta, white and stuck-frame scoring of PNGs, screendumps included (stdlib, any OS; exit 3 ARTIFACT); `--diff`: pixel counts, PSNR, the KK bar (exit 3 FAIL) |
 | `bench-screenshot.py <pid> <png>`, `inject_input.py`, `harness-config.py`, `nsprof_summarize.py`, `pgo-train.py` | Window capture by pid, scored; the pipe client; the scratch toml (`--set TABLE.KEY=VALUE`); nsprof tables; the PGO corpus (Build) |
