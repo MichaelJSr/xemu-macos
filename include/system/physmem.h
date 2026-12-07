@@ -19,6 +19,10 @@ bool physical_memory_get_dirty_flag(ram_addr_t addr, unsigned client);
 bool physical_memory_is_clean(ram_addr_t addr);
 
 #if defined(XBOX)
+/* Any of @client's bits set in the range; reads only (no clear, no re-arm). */
+bool physical_memory_range_dirty(ram_addr_t start, ram_addr_t length,
+                                 unsigned client);
+
 /* Dirty bits of the page holding @addr, as a DIRTY_CLIENTS_ALL-shaped mask. */
 uint8_t physical_memory_page_dirty_bits(ram_addr_t addr);
 #endif

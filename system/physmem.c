@@ -1108,6 +1108,16 @@ bool physical_memory_get_dirty_flag(ram_addr_t addr, unsigned client)
 
 #if defined(XBOX)
 /*
+ * Whether any page of [start, start + length) has @client's bit set. It
+ * reads only: nothing is cleared and no TLB entry is re-armed.
+ */
+bool physical_memory_range_dirty(ram_addr_t start, ram_addr_t length,
+                                 unsigned client)
+{
+    return physical_memory_get_dirty(start, length, client);
+}
+
+/*
  * All five clients' bits for the single page holding @addr, under one RCU
  * read guard and one page/idx/offset computation — the shape the five
  * physical_memory_get_dirty_flag() calls of physical_memory_is_clean()

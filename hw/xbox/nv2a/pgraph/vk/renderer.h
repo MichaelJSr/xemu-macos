@@ -253,20 +253,15 @@ typedef struct TextureBinding {
      * array of `num_chunk_hashes` 64-bit XXH3 hashes, one per
      * TEXTURE_CHUNK_SIZE bytes of texture content. On dirty-bitmap fire
      * we re-hash only chunks whose backing pages are dirty; the aggregate
-     * (`hash`) is the XOR of all chunk hashes plus `palette_hash`. Only
+     * (`hash`) combines all chunk hashes in order, XOR `palette_hash`. Only
      * allocated for page-aligned textures >= TEXTURE_INCREMENTAL_HASH_MIN;
      * freed on eviction.
      */
     uint64_t *chunk_hashes;
     uint32_t num_chunk_hashes;
     uint64_t palette_hash;
-    /*
-     * Guest frame (pg->frame_time) in which this binding's content was
-     * last verified against (or uploaded from) guest RAM. Re-binds in
-     * the same frame skip the per-bind dirty-bitmap scan + hash unless
-     * possibly_dirty was raised in between. See create_texture().
-     */
-    int verified_frame_time;
+    /* Hash of the uploaded bytes on a mid-page start's first page. */
+    uint64_t head_hash;
     unsigned int draw_time;
     uint32_t submit_time;
 } TextureBinding;

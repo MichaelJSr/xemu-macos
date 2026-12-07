@@ -29,6 +29,7 @@
 #include "qemu/fast-hash.h"
 #include "qemu/lru.h"
 #include "renderer.h"
+#include "system/physmem.h"
 #include "hw/xbox/nv2a/nsprof.h"
 
 /*
@@ -37,7 +38,7 @@
  * TEXTURE_CHUNK_SIZE is the granularity at which fast_hash results are
  * cached per TextureBinding. When the VRAM dirty bitmap fires, only
  * chunks whose backing pages are actually dirty get re-hashed; stale
- * chunks reuse the cached hash. Combined via XOR into the texture's
+ * chunks reuse the cached hash. Combined in order into the texture's
  * aggregate content hash.
  *
  * 64 KiB keeps per-texture metadata small (a 4 MiB texture = 64 entries =
@@ -925,6 +926,43 @@ static bool check_texture_dirty(NV2AState *d, hwaddr addr, hwaddr size)
     nv2a_vk_bounds_check(end <= memory_region_size(d->vram));
     return memory_region_test_and_clear_dirty(d->vram, addr, end - addr,
                                               DIRTY_MEMORY_NV2A_TEX);
+}
+
+/* The texture's bytes on the page it starts in, when it starts mid-page. */
+static hwaddr texture_head_len(hwaddr tex_addr, hwaddr tex_len)
+{
+    return MIN(TARGET_PAGE_ALIGN(tex_addr) - tex_addr, tex_len);
+}
+
+/*
+ * Whether a binding that matched guest RAM at its last check still does,
+ * from the NV2A_TEX bits alone, without consuming them: no bit is cleared
+ * and no TLB entry re-armed, so a set bit stays for the full check. A
+ * texture that starts mid-page shares that page with other data (Azurik
+ * keeps a 128-byte header before each texture and writes it at every
+ * bind), so a set bit there alone is settled by hashing the texture's
+ * bytes on that page against the last upload's.
+ */
+static bool texture_bind_clean(NV2AState *d, TextureBinding *snode,
+                               hwaddr tex_addr, hwaddr tex_len,
+                               hwaddr pal_addr, hwaddr pal_len)
+{
+    ram_addr_t base = memory_region_get_ram_addr(d->vram);
+    hwaddr head_len = texture_head_len(tex_addr, tex_len);
+
+    if (pal_len && physical_memory_range_dirty(base + pal_addr, pal_len,
+                                               DIRTY_MEMORY_NV2A_TEX)) {
+        return false;
+    }
+    if (!physical_memory_range_dirty(base + tex_addr, tex_len,
+                                     DIRTY_MEMORY_NV2A_TEX)) {
+        return true;
+    }
+    return head_len &&
+           !physical_memory_range_dirty(base + tex_addr + head_len,
+                                        tex_len - head_len,
+                                        DIRTY_MEMORY_NV2A_TEX) &&
+           fast_hash(d->vram_ptr + tex_addr, head_len) == snode->head_hash;
 }
 
 // Check if any of the pages spanned by the a texture are dirty.
@@ -2135,25 +2173,26 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
     void *palette_data = (char*)d->vram_ptr + texture_palette_vram_offset;
 
     /*
-     * Once-per-frame content verification. A binding whose content was
-     * already verified (or uploaded) this guest frame and that hasn't
-     * been marked possibly_dirty since can skip the dirty-bitmap scan
-     * and hashing below: a guest write since the verification leaves
-     * page dirty bits set, which the *next* frame's first bind picks
-     * up. Re-binds are the common case (measured ~1100 texture binds
-     * per flip vs ~50 distinct textures), and the per-bind scan cost
-     * 0.5-1.3 ms/flip on the PFIFO thread. The one behavior delta is
-     * a CPU write landing between two binds of the same texture in
-     * the same frame: it now takes effect one frame later
-     * (render-to-texture content is unaffected — surfaces don't take
-     * this path, nor does a binding last filled from one, and a surface
-     * written back to RAM or a blit into it marks the bindings over
-     * those bytes possibly_dirty).
+     * Bind fast path. A binding in sync with guest RAM (not marked
+     * possibly_dirty, not last filled from a surface) skips the
+     * test-and-clear scan and hashing below when its NV2A_TEX bits,
+     * read but not consumed, say nothing changed (texture_bind_clean):
+     * every guest write since the bits were last consumed leaves one set
+     * (a TCG store traps on its re-armed TLB entry; DMA, surface
+     * write-backs and blits mark the range), and whoever consumes a bit
+     * over this binding's bytes marks it possibly_dirty. Any other set
+     * bit falls through to the full check, so a CPU write between two
+     * binds of a texture in one frame shows at the second, as on
+     * hardware. Re-binds are the common case (Azurik: 1100-1700 binds a
+     * flip vs ~50 distinct textures), where the full check at every bind
+     * cost 0.5-1.3 ms/flip on the PFIFO thread.
      */
-    bool content_check_skipped = binding_found && !surface_to_texture &&
-                                 !snode->possibly_dirty && !snode->draw_time &&
-                                 snode->verified_frame_time ==
-                                     pg->frame_time;
+    bool content_check_skipped =
+        binding_found && !surface_to_texture && !snode->possibly_dirty &&
+        !snode->draw_time &&
+        texture_bind_clean(d, snode, texture_vram_offset, texture_length,
+                           texture_palette_vram_offset,
+                           texture_palette_data_size);
     if (content_check_skipped) {
         nsprof_event(NSPROF_EV_TEXBIND_SKIP);
     }
@@ -2324,8 +2363,14 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
             }
 
             if (possibly_dirty || snode->draw_time) {
+                /*
+                 * Order-dependent: under a plain XOR, equal chunks cancel,
+                 * so a solid colour filling an even number of chunks hashed
+                 * as any other did (nxdk Texture_CPU_Update RGBA).
+                 */
                 for (uint32_t i = 0; i < expected_chunks; i++) {
-                    content_hash ^= snode->chunk_hashes[i];
+                    content_hash = content_hash * 0x9E3779B97F4A7C15ull +
+                                   snode->chunk_hashes[i];
                 }
                 if (is_indexed) {
                     /*
@@ -2449,6 +2494,9 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
                 upload_texture_image(pg, texture_idx, snode,
                                      texture_snapshot, palette_snapshot);
                 snode->hash = snapshot_hash;
+                snode->head_hash = fast_hash(
+                    texture_snapshot,
+                    texture_head_len(texture_vram_offset, texture_length));
                 snode->draw_time = 0;
             }
             /*
@@ -2467,9 +2515,6 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
              * its full contents on every bind forever.
              */
             snode->possibly_dirty = torn_read;
-            if (!torn_read) {
-                snode->verified_frame_time = pg->frame_time;
-            }
         }
 
         NV2A_VK_DGROUP_END();
@@ -2481,8 +2526,10 @@ static void create_texture(PGRAPHState *pg, int texture_idx)
     memcpy(&snode->key, &key, sizeof(key));
     snode->current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     snode->possibly_dirty = torn_read;
-    snode->verified_frame_time = torn_read ? -1 : pg->frame_time;
     snode->hash = snapshot_hash;
+    snode->head_hash = texture_snapshot ?
+        fast_hash(texture_snapshot,
+                  texture_head_len(texture_vram_offset, texture_length)) : 0;
 
     /*
      * Register the binding in the VRAM spatial index so subsequent
@@ -2635,7 +2682,7 @@ static void texture_cache_entry_init(Lru *lru, LruNode *node, const void *state)
     snode->chunk_hashes = NULL;
     snode->num_chunk_hashes = 0;
     snode->palette_hash = 0;
-    snode->verified_frame_time = -1;
+    snode->head_hash = 0;
     snode->submit_time = 0;
     snode->draw_time = 0;
     snode->hash = 0;
