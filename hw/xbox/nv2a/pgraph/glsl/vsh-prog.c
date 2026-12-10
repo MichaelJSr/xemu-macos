@@ -567,7 +567,7 @@ static const char* vsh_header =
 //   "#define _in(v) vec4(v)\n"
 //#endif
     "\n"
-    "#define INFINITY (1.0 / 0.0)\n"
+    "#define INFINITY uintBitsToFloat(0x7F800000u)\n"
     "\n"
     "#define MOV(dest, mask, src) dest.mask = _MOV(_in(src)).mask\n"
     "vec4 _MOV(vec4 src)\n"
@@ -728,9 +728,11 @@ static const char* vsh_header =
     "#define RSQ(dest, mask, src) dest.mask = _RSQ(_in(src).x).mask\n"
     "vec4 _RSQ(float src)\n"
     "{\n"
-    "  if (src == 0.0) { return vec4(INFINITY); }\n"
-    "  if (isinf(src)) { return vec4(0.0); }\n"
-    "  return vec4(inversesqrt(abs(src)));\n"
+    /* Zero and inf on the bit pattern (fast math may fold isinf()) */
+    "  uint m = floatBitsToUint(src) & 0x7FFFFFFFu;\n"
+    "  if (m == 0u) { return vec4(INFINITY); }\n"
+    "  if (m == 0x7F800000u) { return vec4(0.0); }\n"
+    "  return vec4(inversesqrt(uintBitsToFloat(m)));\n"
     "}\n"
     "\n"
     "#define EXP(dest, mask, src) dest.mask = _EXP(_in(src).x).mask\n"

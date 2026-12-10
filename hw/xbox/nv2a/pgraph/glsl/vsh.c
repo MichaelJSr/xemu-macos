@@ -241,11 +241,14 @@ MString *pgraph_glsl_gen_vsh(const VshState *state, GenVshGlslOptions opts)
         "  return uintBitsToFloat(s | clamp(m, 0x1F800000u, 0x5F800000u));\n"
         "}\n"
         "\n"
-        "vec4 NaNToOne(vec4 src) {\n"
-        "  return mix(src, vec4(1.0), isnan(src));\n"
+        // NaN tests on the bit pattern too: fast math assumes no NaN and
+        // may fold isnan() to false. The same results under IEEE math.
+        "bvec4 isNaNBits(vec4 v) {\n"
+        "  return greaterThan(floatBitsToUint(v) & uvec4(0x7FFFFFFFu),\n"
+        "                     uvec4(0x7F800000u));\n"
         "}\n"
-        "vec4 NaNToValue(vec4 src, float replacement) {\n"
-        "  return mix(src, vec4(replacement), isnan(src));\n"
+        "vec4 NaNToOne(vec4 src) {\n"
+        "  return mix(src, vec4(1.0), isNaNBits(src));\n"
         "}\n"
         "\n"
         // Xbox NV2A rasterizer appears to have 4 bit precision fixed-point
@@ -406,14 +409,23 @@ MString *pgraph_glsl_gen_vsh(const VshState *state, GenVshGlslOptions opts)
 
         /* Fog is clamped to min/max normal float values here to match HW
          * interpolation. It is then clamped to [0,1] in the pixel shader.
+         * On the bit patterns, which fast math can't fold (it assumes no
+         * inf or NaN, so isinf() and a clamp to +-FLOAT_MAX could go):
+         * the same results under IEEE math.
          */
         // clang-format off
         mstring_append_fmt(
             body,
-            "  if (isinf(fogDistance)) {\n"
+            "  uint fogDistBits = floatBitsToUint(fogDistance) & 0x7FFFFFFFu;\n"
+            "  uint fogBits = floatBitsToUint(fogFactor);\n"
+            "  uint fogMag = fogBits & 0x7FFFFFFFu;\n"
+            "  if (fogDistBits == 0x7F800000u) {\n"
+            "    oFog = vec4(%f);\n"
+            "  } else if (fogMag > 0x7F800000u) {\n"
             "    oFog = vec4(%f);\n"
             "  } else {\n"
-            "    oFog = clamp(NaNToValue(vec4(fogFactor), %f), -FLOAT_MAX, FLOAT_MAX);\n"
+            "    oFog = vec4(uintBitsToFloat((fogBits & 0x80000000u) |\n"
+            "                                min(fogMag, 0x7F7FFFFFu)));\n"
             "  }\n",
             infinite_fogdistance_result, nan_fogfactor_result);
         // clang-format on
@@ -470,6 +482,15 @@ MString *pgraph_glsl_gen_vsh(const VshState *state, GenVshGlslOptions opts)
         mstring_from_fmt("#version %d\n\n", opts.vulkan ? 450 : 400);
 
     if (opts.vulkan) {
+        /*
+         * Two programs computing one position must agree to the bit for
+         * multipass depth-equal effects (decals, shadows). MoltenVK then
+         * compiles the position chain with Metal's preserveInvariance,
+         * which holds under its fast math (on by default). KosmicKrisp
+         * marks the chain exact only in NIR: its Metal shaders get no
+         * invariance and always compile fast.
+         */
+        mstring_append(output, "invariant gl_Position;\n\n");
         // FIXME: Optimize uniforms
         if (num_uniform_attrs > 0 &&
             opts.use_push_constants_for_uniform_attrs) {
