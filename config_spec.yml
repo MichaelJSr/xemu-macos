@@ -260,13 +260,16 @@ display:
       type: enum
       values: [auto, kosmickrisp, moltenvk]
       default: auto
-    # macOS: compile MoltenVK's shaders with Metal fast math. Faster shader
-    # math, but the NV2A shaders count on IEEE infinities, NaNs and signed
-    # zeros and on two programs computing one position to the same bits,
-    # so it can lose HUD elements or misplace shadows and decals. Read once
-    # at launch (restart to apply); an exported MVK_CONFIG_FAST_MATH_ENABLED
-    # wins. KosmicKrisp ignores it.
-    moltenvk_fast_math: bool
+    # macOS: compile MoltenVK's shaders with Metal fast math (on by
+    # default). Faster shader math, but the NV2A shaders count on IEEE
+    # infinities, NaNs and signed zeros and on two programs computing one
+    # position to the same bits, so it can lose HUD elements or misplace
+    # shadows and decals; off is exact. Read once at launch (restart to
+    # apply); an exported MVK_CONFIG_FAST_MATH_ENABLED wins. KosmicKrisp
+    # ignores it.
+    moltenvk_fast_math:
+      type: bool
+      default: true
   metalfx_mode:
     type: enum
     values: ["off", spatial, temporal]

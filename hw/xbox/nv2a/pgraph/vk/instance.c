@@ -1425,8 +1425,9 @@ static void driver_accepted(PGRAPHState *pg, const char *why)
     fprintf(stderr, "- Driver: %s (id %d)\n", r->driver_desc, r->driver_id);
 #ifdef __APPLE__
     if (r->driver_is_moltenvk) {
-        /* main() defaults it to 0, but an exported or stale LSEnvironment
-         * value wins: name the mode the shaders compile in. */
+        /* resolve_driver sets it from the setting (on by default), but an
+         * exported or stale LSEnvironment value wins: name the mode the
+         * shaders compile in. */
         const char *fm = getenv("MVK_CONFIG_FAST_MATH_ENABLED");
         fprintf(stderr, "- MoltenVK fast math: %s\n",
                 fm ? fm : "driver default");

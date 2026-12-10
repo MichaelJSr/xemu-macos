@@ -87,7 +87,7 @@ surface_scale = 2               # 0.5 = faster, 1 = 640x480, 2 = 1280x960
 
 [display.vulkan]
 driver = 'auto'                 # auto (MoltenVK) | kosmickrisp | moltenvk
-moltenvk_fast_math = false      # true = faster shader math, less accurate
+moltenvk_fast_math = true       # false = exact shader math, slower GPU
 
 [display.ui]
 fit = 'stretch'

@@ -425,7 +425,7 @@ Never time fps with `*_REFUTE`, `XEMU_X87_CENSUS`, `XEMU_GUEST_PROF` or
 | `audio.dsp_jit.enabled` | true | The only switch for the fork's DSP JIT (both cores, GP and EP; AArch64 POSIX hosts). Off falls back to `use_dsp_jit` |
 | `audio.use_dsp_jit` | true | Upstream's JIT. The fork owns this default (upstream ships false); re-check it after merges |
 | `display.window.presentation_backend` | auto | Metal under Vulkan; restart to change |
-| `display.vulkan.moltenvk_fast_math` | false | MoltenVK compiles shaders with Metal fast math (`MVK_CONFIG_FAST_MATH_ENABLED`, set before the driver loads; an exported value wins); breaks NV2A infinities/NaNs and cross-program position bits; one pipeline cache file per mode; restart to change |
+| `display.vulkan.moltenvk_fast_math` | true | MoltenVK compiles shaders with Metal fast math (`MVK_CONFIG_FAST_MATH_ENABLED`, set before the driver loads; an exported value wins); breaks NV2A infinities/NaNs and cross-program position bits; one pipeline cache file per mode; restart to change |
 | `display.vulkan.driver` | auto | macOS arm64: Auto runs MoltenVK; `kosmickrisp` opts in to KosmicKrisp on macOS 26 (Metal 4, Metal presentation), else or on failure (or after a strike, until picked again) MoltenVK; icount and offscreen pin MoltenVK; restart to change |
 | `automation.ram_shm`, `.qmp`, `.enabled` | "", "", true | The player's tracker endpoints (as `XEMU_RAM_SHM`, `-qmp`); applied only to the pref dir's config with no `-config_path`, `XEMU_BASE_PATH` or marker (`docs/automation.md`) |
 
@@ -439,7 +439,7 @@ emitted code, and give POSIX-only code a `_WIN32` branch.
 calls in `ui/xemu.c`'s `main()`. Add new ones to both, or shell tests
 silently diverge, which is how the pink-tile bug hid. Exported values win.
 `MVK_CONFIG_FAST_MATH_ENABLED` is the exception: it follows
-`display.vulkan.moltenvk_fast_math` (off), set in `vk/instance.c`
+`display.vulkan.moltenvk_fast_math` (on), set in `vk/instance.c`
 `resolve_driver` before any driver loads, so A/B it with `--b-set`/`--e-set`
 or an exported value.
 

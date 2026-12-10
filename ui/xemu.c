@@ -3049,7 +3049,7 @@ int main(int argc, char **argv)
     setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
     /*
      * MVK_CONFIG_FAST_MATH_ENABLED comes from the display.vulkan.
-     * moltenvk_fast_math setting (off by default), set in vk/instance.c
+     * moltenvk_fast_math setting (on by default), set in vk/instance.c
      * before the driver loads.
      */
     setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
