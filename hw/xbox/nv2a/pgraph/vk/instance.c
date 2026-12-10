@@ -839,6 +839,7 @@ static bool create_logical_device(PGRAPHState *pg, Error **errp)
         F(depthClamp, true),
         F(fillModeNonSolid, false),
         F(geometryShader, false),
+        F(logicOp, false),
         F(occlusionQueryPrecise, false),
         F(samplerAnisotropy, true),
         F(shaderClipDistance, true),
@@ -848,6 +849,8 @@ static bool create_logical_device(PGRAPHState *pg, Error **errp)
         F(depthClamp, true),
         F(fillModeNonSolid, true),
         F(geometryShader, true),
+        /* Optional: without it the NV2A logic op is ignored, as before */
+        F(logicOp, false),
         F(occlusionQueryPrecise, true),
         F(samplerAnisotropy, false),
         F(shaderClipDistance, true),

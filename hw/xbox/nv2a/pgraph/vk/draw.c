@@ -1650,6 +1650,7 @@ static void pgraph_vk_get_raster_state(PGRAPHState *pg, RasterState *rs)
     if (control_0 & NV_PGRAPH_CONTROL_0_ALPHA_WRITE_ENABLE)
         rs->color_write_mask |= VK_COLOR_COMPONENT_A_BIT;
 
+    PGRAPHVkState *r = pg->vk_renderer_state;
     uint32_t blend = pgraph_reg_r(pg, NV_PGRAPH_BLEND);
     if (blend & NV_PGRAPH_BLEND_EN) {
         uint32_t sfactor = GET_MASK(blend, NV_PGRAPH_BLEND_SFACTOR);
@@ -1670,7 +1671,6 @@ static void pgraph_vk_get_raster_state(PGRAPHState *pg, RasterState *rs)
          * as the native format does. A colour binding change rebuilds
          * the key (render_pass_state_dirty).
          */
-        PGRAPHVkState *r = pg->vk_renderer_state;
         const SurfaceBinding *color = r->color_binding;
         if (color &&
             color->shape.color_format ==
@@ -1682,6 +1682,18 @@ static void pgraph_vk_get_raster_state(PGRAPHState *pg, RasterState *rs)
             rs->blend_dst_factor = blend_factor_dst_alpha_one(
                 (VkBlendFactor)rs->blend_dst_factor);
         }
+    }
+
+    /*
+     * The logic op replaces blending (Vulkan then treats blending as off).
+     * Only drivers with the logicOp feature get it: Metal has no logic
+     * ops, so MoltenVK draws as it always has.
+     */
+    if ((blend & NV_PGRAPH_BLEND_LOGICOP_ENABLE) && r->color_binding &&
+        r->enabled_physical_device_features.logicOp) {
+        uint32_t logic_op = GET_MASK(blend, NV_PGRAPH_BLEND_LOGICOP);
+        nv2a_vk_bounds_check(logic_op < ARRAY_SIZE(pgraph_blend_logicop_vk_map));
+        rs->logic_op = 1 + pgraph_blend_logicop_vk_map[logic_op];
     }
 }
 
@@ -1850,8 +1862,9 @@ VkResult pgraph_vk_build_draw_pipeline(PGRAPHVkState *r, const PipelineKey *key,
 
     VkPipelineColorBlendStateCreateInfo color_blending = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .logicOpEnable = VK_FALSE,
-        .logicOp = VK_LOGIC_OP_COPY,
+        .logicOpEnable = rs->logic_op ? VK_TRUE : VK_FALSE,
+        .logicOp = rs->logic_op ? (VkLogicOp)(rs->logic_op - 1) :
+                                  VK_LOGIC_OP_COPY,
         .attachmentCount = color ? 1 : 0,
         .pAttachments = color ? &color_blend_attachment : NULL,
     };

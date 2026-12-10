@@ -63,7 +63,7 @@ if host_os == 'darwin'
   xemu_ss.add([xemu_metal_deps, files('xemu-metal.m')])
 endif
 
-if host_os == 'linux'
+if host_os == 'linux' or host_os == 'freebsd'
   xemu_ss.add([gtk, files('xemu-os-utils-linux.c')])
 elif host_os == 'windows'
   xemu_ss.add(files('xemu-os-utils-windows.c'))

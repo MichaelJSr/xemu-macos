@@ -57,7 +57,7 @@ typedef struct RasterState {
     uint8_t blend_src_factor;       /* VkBlendFactor, colour and alpha */
     uint8_t blend_dst_factor;
     uint8_t blend_op;               /* VkBlendOp, colour and alpha */
-    uint8_t reserved;               /* zero */
+    uint8_t logic_op;               /* 1 + VkLogicOp, 0 when off */
 } RasterState;
 
 typedef struct PipelineKey {
