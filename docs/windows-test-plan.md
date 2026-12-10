@@ -308,7 +308,7 @@ py -3 $Det --exe $G --label pgo-train --hash-at 3000; py -3 $Det --exe $G --labe
 
 | Step | Notes |
 |---|---|
-| 7.1 | `build.sh` writes `dist\xemu.exe` with its DLLs (`get_deps.py`) and links SDL3 statically from the meson wrap with the fork's `subprojects/packagefiles` patches, as CI does (MSYS2's SDL3 package is not used). CI's x86_64 release adds GCC LTO (`-Db_lto=true` plus `-flto-incremental`); natively `./build.sh -Db_lto=true` is slow, so use it only when the build itself is under test. Export `USERPROFILE` when another tool drives bash. On ARM64 use the release zips (native CLANGARM64 is untested) |
+| 7.1 | `build.sh` writes `dist\xemu.exe` with its DLLs (`get_deps.py`) and links SDL3 statically from the meson wrap, as CI does (MSYS2's SDL3 package is not used). CI's x86_64 release adds GCC LTO (`-Db_lto=true` plus `-flto-incremental`); natively `./build.sh -Db_lto=true` is slow, so use it only when the build itself is under test. Export `USERPROFILE` when another tool drives bash. On ARM64 use the release zips (native CLANGARM64 is untested) |
 | 7.3 | decide first: A clean and B crashing convicts `-O3` (make `-O2` the default again, hunt the bug in the dump); both crashing clears the flags (bisect whole commits, 5+ runs each, never single runs). Six clean runs at a 5-in-6 failure rate give P < 1e-4; a `vmovaps` or `vmovdqa` fault on an unaligned operand is the `-O3` vectorizer class |
 | 7.4 | GCC builds use `.gcda` profiles (the committed `pgo/default.profdata` is clang's). First run 2026-10-18: 1187 profiles, det heavy-f1 core cycles -3.1%, instructions -3.9%, goldens unchanged. Don't commit `.gcda` files: CI's cross GCC can't read them (a CI profile needs a CI-toolchain `generate` binary trained here with `GCOV_PREFIX`) |
 

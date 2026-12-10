@@ -86,7 +86,7 @@ real hardware: [windows-gating-audit.md](windows-gating-audit.md) §W.
 - x86_64 release: `-Dx86_version=3` (AVX2/BMI2/FMA), `-O3`, no stack
   protector; arm64 stays at `-O2`. CI's x86_64 release adds GCC LTO
   (`./build.sh -Db_lto=true`, slower).
-- SDL3 links statically from the wrap (patches: `subprojects/packagefiles`).
+- SDL3 links statically from the wrap (the pinned release, not MSYS2's).
 - Incremental: `ninja -C build qemu-system-i386w.exe && cp
   build/qemu-system-i386w.exe dist/xemu.exe`.
 - Traps: CRLF checkouts (`git config core.autocrlf false`) and a missing

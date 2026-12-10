@@ -3,7 +3,6 @@ url = https://github.com/libsdl-org/SDL
 revision = 4efb4a0d95e8187a77f2574d197e6843e483c5bf
 depth = 1
 method = cmake
-diff_files = sdl-win32-clipboard-new-window.diff
 
 [provide]
 dependency_names = sdl3
