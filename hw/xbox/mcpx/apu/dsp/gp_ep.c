@@ -90,9 +90,8 @@ static void scatter_gather_rw(MCPXAPUState *d, hwaddr sge_base,
     unsigned int bytes_to_copy = TARGET_PAGE_SIZE - offset_in_page;
 
     while (len > 0) {
-        assert(page_entry <= max_sge);
-
-        uint32_t prd_address = ram_ldl(d, sge_base + page_entry * 8);
+        uint32_t prd_address = page_entry <= max_sge ?
+            ram_ldl(d, sge_base + page_entry * 8) : 0;
         // uint32_t prd_control = ram_ldl(d, sge_base + page_entry * 8 + 4);
 
         hwaddr paddr = prd_address + offset_in_page;
@@ -101,7 +100,22 @@ static void scatter_gather_rw(MCPXAPUState *d, hwaddr sge_base,
             bytes_to_copy = len;
         }
 
-        assert(paddr + bytes_to_copy <= memory_region_size(d->ram));
+        if (page_entry > max_sge ||
+            paddr + bytes_to_copy > memory_region_size(d->ram)) {
+            /* Past the guest's SGE table or past RAM: reads give silence,
+             * writes are dropped */
+            static bool warned;
+            if (!qatomic_xchg(&warned, true)) {
+                fprintf(stderr, "mcpx apu: DSP DMA page %u (max %u) at 0x%"
+                        HWADDR_PRIx " outside RAM or the SGE table; dropped "
+                        "(reported once per run)\n", page_entry, max_sge,
+                        paddr);
+            }
+            if (!dir) {
+                memset(ptr, 0, len);
+            }
+            return;
+        }
 
         if (dir) {
             memcpy(&d->ram_ptr[paddr], ptr, bytes_to_copy);
@@ -200,8 +214,21 @@ static void gp_fifo_rw(void *opaque, uint8_t *ptr, unsigned int index,
     //     dir ? "writing to" : "reading from", index,
     //     base, end, cur, len);
 
-    /* DSP hangs if current >= end; but forces current >= base */
-    assert(cur < end);
+    /*
+     * The hardware hangs if current >= end, but forces current >= base.
+     * Wrap as the EP FIFOs do instead of aborting; an empty range moves
+     * nothing (reads give silence).
+     */
+    if (end <= base) {
+        if (!dir) {
+            memset(ptr, 0, len);
+        }
+        SET_MASK(d->regs[cur_reg], NV_PAPU_GPOFCUR0_VALUE, base);
+        return;
+    }
+    if (cur >= end) {
+        cur = cur % (end - base);
+    }
     if (cur < base) {
         cur = base;
     }
@@ -219,8 +246,9 @@ static bool ep_sink_samples(MCPXAPUState *d, uint8_t *ptr, size_t len)
         return false;
     } else if ((d->monitor.point == MCPX_APU_DEBUG_MON_EP) ||
         (d->monitor.point == MCPX_APU_DEBUG_MON_GP_OR_EP)) {
-        assert(len == sizeof(d->monitor.frame_buf));
-        memcpy(d->monitor.frame_buf, ptr, len);
+        /* The monitor shows one EP frame: copy at most that */
+        memcpy(d->monitor.frame_buf, ptr,
+               MIN(len, sizeof(d->monitor.frame_buf)));
     }
 
     return true;

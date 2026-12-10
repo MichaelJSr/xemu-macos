@@ -390,6 +390,73 @@ static bool voice_handle_oob(uint16_t h)
     return true;
 }
 
+/* Once-per-run report of a VP method dropped for a guest value that names no slot. */
+static void fe_dropped(bool *warned, uint32_t method, const char *what,
+                       uint32_t value)
+{
+    if (!qatomic_xchg(warned, true)) {
+        fprintf(stderr,
+                "mcpx apu: VP method 0x%x dropped: %s 0x%x out of range "
+                "(reported once per run)\n",
+                (unsigned)method, what, (unsigned)value);
+    }
+}
+
+/*
+ * The voice a VP method names: VOICE_ON/RELEASE/OFF's handle field, FECV's
+ * low 16 bits for VOICE_LOCK (as the FECV setters take it), FEAV's value
+ * for an inherited VOICE_ON. Raw guest values, the 0xFFFF null handle
+ * included. What the hardware does past its 256 voices is unknown: drop
+ * the method, as voice_handle_oob drops a register access, rather than
+ * reach the asserts in is_voice_locked / voice_lock_locked /
+ * voice_reset_filters, ssl[] past its end, or (VOICE_OFF) a notifier up to
+ * ~4 MiB past FENADDR. The report says whether the FE was trapped, since
+ * methods still run (and overwrite FEDECPARAM) while it is.
+ */
+static bool fe_voice_oob(MCPXAPUState *d, uint32_t method, uint32_t h)
+{
+    static bool warned;
+
+    if (__builtin_expect(h < MCPX_HW_MAX_VOICES, 1)) {
+        return false;
+    }
+    if (!qatomic_xchg(&warned, true)) {
+        uint32_t fectl = qatomic_read(&d->regs[NV_PAPU_FECTL]);
+        fprintf(stderr,
+                "mcpx apu: VP method 0x%x dropped: voice handle 0x%x out of "
+                "range (FE %s; reported once per run)\n",
+                (unsigned)method, (unsigned)h,
+                (fectl & NV_PAPU_FECTL_FEMETHMODE) ==
+                        NV_PAPU_FECTL_FEMETHMODE_TRAPPED ?
+                    "trapped" : "running");
+    }
+    return true;
+}
+
+/* The HRTF entry SET_HRIR/_X write or SET_VOICE_TAR_HRTF reads. */
+static bool fe_hrtf_entry_oob(uint32_t method, uint32_t entry)
+{
+    static bool warned;
+
+    if (__builtin_expect(entry < HRTF_ENTRY_COUNT, 1)) {
+        return false;
+    }
+    fe_dropped(&warned, method, "HRTF entry", entry);
+    return true;
+}
+
+/* A byte or halfword MMIO write inside a 4-byte-pitch method range. */
+static bool fe_misaligned(uint32_t method)
+{
+    static bool warned;
+
+    if (__builtin_expect(!(method & 3), 1)) {
+        return false;
+    }
+    fe_dropped(&warned, method, "method alignment", method & 3);
+    return true;
+}
+
 static uint32_t voice_get_mask(MCPXAPUState *d, uint16_t voice_handle,
                                hwaddr offset, uint32_t mask)
 {
@@ -548,9 +615,14 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     qatomic_set(&d->regs[NV_PAPU_FEDECPARAM], argument);
     unsigned int selected_handle, list;
     switch (method) {
-    case NV1BA0_PIO_VOICE_LOCK:
-        voice_lock_locked(d, qatomic_read(&d->regs[NV_PAPU_FECV]), argument & 1);
+    case NV1BA0_PIO_VOICE_LOCK: {
+        uint16_t v = qatomic_read(&d->regs[NV_PAPU_FECV]);
+        if (fe_voice_oob(d, method, v)) {
+            break;
+        }
+        voice_lock_locked(d, v, argument & 1);
         break;
+    }
     case NV1BA0_PIO_SET_ANTECEDENT_VOICE:
         qatomic_set(&d->regs[NV_PAPU_FEAV], argument);
         break;
@@ -558,12 +630,20 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         selected_handle = argument & NV1BA0_PIO_VOICE_ON_HANDLE;
         DPRINTF("VOICE %d ON\n", selected_handle);
 
+        uint32_t feav = qatomic_read(&d->regs[NV_PAPU_FEAV]);
+        list = GET_MASK(feav, NV_PAPU_FEAV_LST);
+        unsigned int antecedent_voice = GET_MASK(feav, NV_PAPU_FEAV_VALUE);
+        if (fe_voice_oob(d, method, selected_handle) ||
+            (list == NV1BA0_PIO_SET_ANTECEDENT_VOICE_LIST_INHERIT &&
+             fe_voice_oob(d, method, antecedent_voice))) {
+            break;
+        }
+
         bool locked = is_voice_locked(d, selected_handle);
         if (!locked) {
             voice_lock_locked(d, selected_handle, true);
         }
 
-        list = GET_MASK(qatomic_read(&d->regs[NV_PAPU_FEAV]), NV_PAPU_FEAV_LST);
         if (list != NV1BA0_PIO_SET_ANTECEDENT_VOICE_LIST_INHERIT) {
             /* voice is added to the top of the selected list */
             unsigned int top_reg = voice_list_regs[list - 1].top;
@@ -572,11 +652,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
                            qatomic_read(&d->regs[top_reg]));
             qatomic_set(&d->regs[top_reg], selected_handle);
         } else {
-            unsigned int antecedent_voice =
-                GET_MASK(qatomic_read(&d->regs[NV_PAPU_FEAV]), NV_PAPU_FEAV_VALUE);
             /* voice is added after the antecedent voice */
-            assert(antecedent_voice != 0xFFFF);
-
             uint32_t next_handle = voice_get_mask(
                 d, antecedent_voice, NV_PAVS_VOICE_TAR_PITCH_LINK,
                 NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
@@ -650,6 +726,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     }
     case NV1BA0_PIO_VOICE_RELEASE: {
         selected_handle = argument & NV1BA0_PIO_VOICE_ON_HANDLE;
+        if (fe_voice_oob(d, method, selected_handle)) {
+            break;
+        }
 
         // FIXME: What if already in release? Restart envelope?
         // FIXME: Should release count ascend or descend?
@@ -684,10 +763,14 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
         break;
     }
-    case NV1BA0_PIO_VOICE_OFF:
-        voice_off(d, argument & NV1BA0_PIO_VOICE_OFF_HANDLE,
-                  XEMU_VOICE_WHY_GUEST);
+    case NV1BA0_PIO_VOICE_OFF: {
+        uint16_t v = argument & NV1BA0_PIO_VOICE_OFF_HANDLE;
+        if (fe_voice_oob(d, method, v)) {
+            break;
+        }
+        voice_off(d, v, XEMU_VOICE_WHY_GUEST);
         break;
+    }
     case NV1BA0_PIO_VOICE_PAUSE:
         voice_set_mask(d, argument & NV1BA0_PIO_VOICE_PAUSE_HANDLE,
                        NV_PAVS_VOICE_PAR_STATE, NV_PAVS_VOICE_PAR_STATE_PAUSED,
@@ -746,11 +829,11 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         voice_set_mask(d, current_voice, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                        NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE, handle);
         if (current_voice < MCPX_HW_MAX_3D_VOICES &&
-            handle != HRTF_NULL_HANDLE) {
+            handle != HRTF_NULL_HANDLE &&
+            !fe_hrtf_entry_oob(method, handle)) {
             // FIXME: Xbox software seems to reliably set voice HRTF handles
             // after updating filter parameters, however it may be possible to
             // update parameter targets for an active voice.
-            assert(handle < HRTF_ENTRY_COUNT);
             hrtf_filter_set_target_params(&d->vp.filters[current_voice].hrtf,
                                           d->vp.hrtf.entries[handle].hrir,
                                           d->vp.hrtf.entries[handle].itd);
@@ -803,7 +886,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
                        NV_PAVS_VOICE_PAR_NEXT_EBO, argument);
         break;
     case NV1BA0_PIO_SET_HRIR ... NV1BA0_PIO_SET_HRIR_X - 1: {
-        assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
+        if (fe_hrtf_entry_oob(method, d->vp.hrtf.current_entry)) {
+            break;
+        }
         slot = (method - NV1BA0_PIO_SET_HRIR) / 4;
         int8_t left0 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT0);
         int8_t right0 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT0);
@@ -818,7 +903,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         break;
     }
     case NV1BA0_PIO_SET_HRIR_X: {
-        assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
+        if (fe_hrtf_entry_oob(method, d->vp.hrtf.current_entry)) {
+            break;
+        }
         int8_t left30 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_LEFT30);
         int8_t right30 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_RIGHT30);
         int16_t itd = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_ITD);
@@ -929,8 +1016,13 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         break;
     }
     case NV1BA0_PIO_SET_CURRENT_SSL: {
-        assert((argument & 0x3f) == 0);
-        assert(argument < (MCPX_HW_MAX_SSL_PRDS*NV_PSGE_SIZE));
+        static bool warned;
+        if ((argument & 0x3f) ||
+            argument >= MCPX_HW_MAX_SSL_PRDS * NV_PSGE_SIZE) {
+            /* ssl_base_page keeps its last good value */
+            fe_dropped(&warned, method, "SSL base", argument);
+            break;
+        }
         d->vp.ssl_base_page = argument;
         break;
     }
@@ -939,7 +1031,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         // 64 offset/base pairs relative to segment base
         // FIXME: Entries are 64b, assuming they are stored
         // like this <[offset,length],...>
-        assert((method & 0x3) == 0);
+        if (fe_misaligned(method)) {
+            break;
+        }
         hwaddr addr = qatomic_read(&d->regs[NV_PAPU_VPSSLADDR])
                       + (d->vp.ssl_base_page * 8)
                       + (method - NV1BA0_PIO_SET_SSL_SEGMENT_OFFSET);
@@ -962,7 +1056,9 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         break;
     case NV1BA0_PIO_SET_SUBMIX_HEADROOM ...
          NV1BA0_PIO_SET_SUBMIX_HEADROOM+4*(NUM_MIXBINS-1):
-        assert((method & 3) == 0);
+        if (fe_misaligned(method)) {
+            break;
+        }
         slot = (method-NV1BA0_PIO_SET_SUBMIX_HEADROOM)/4;
         d->vp.submix_headroom[slot] =
             argument & NV1BA0_PIO_SET_SUBMIX_HEADROOM_AMOUNT;
@@ -988,7 +1084,13 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             DPRINTF("idle voice %d\n", argument);
             d->set_irq = true;
         } else {
-            assert(!"SE2FE_IDLE_VOICE called but NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE not enabled");
+            /* No idle-voice trap requested: leave the voice in its list. */
+            static bool warned;
+            if (!qatomic_xchg(&warned, true)) {
+                fprintf(stderr, "mcpx apu: idle voice %u in a voice list "
+                        "with NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE clear; not "
+                        "trapped (reported once per run)\n", argument);
+            }
         }
         break;
     default:
@@ -1074,10 +1176,14 @@ static void vp_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
 
     case NV1BA0_PIO_GET_VOICE_POSITION:
     case NV1BA0_PIO_SET_CONTEXT_DMA_NOTIFY:
-    case NV1BA0_PIO_SET_CURRENT_SSL_CONTEXT_DMA:
-        DPRINTF("unhandled method: %" HWADDR_PRIx " = %" HWADDR_PRIx "\n", addr,
-                val);
-        assert(0);
+    case NV1BA0_PIO_SET_CURRENT_SSL_CONTEXT_DMA: {
+        static bool warned;
+        if (!qatomic_xchg(&warned, true)) {
+            fprintf(stderr, "mcpx apu: unimplemented VP method 0x%x ignored "
+                    "(reported once per run)\n", (unsigned)addr);
+        }
+        break;
+    }
     default:
         break;
     }
@@ -1254,10 +1360,15 @@ static float voice_step_envelope(MCPXAPUState *d, uint16_t v, uint32_t reg_0,
             voice_off(d, v, XEMU_VOICE_WHY_ENV);
         }
         return 0.0f;
-    default:
-        fprintf(stderr, "Unknown envelope state 0x%x\n", cur);
-        assert(!"Unknown envelope state");
+    default: {
+        /* EACUR/EFCUR 8..15 (VOICE_ON's bits, or guest RAM): no such state */
+        static bool warned;
+        if (!qatomic_xchg(&warned, true)) {
+            fprintf(stderr, "mcpx apu: voice %u in unknown envelope state "
+                    "0x%x; silent (reported once per run)\n", v, cur);
+        }
         return 0.0f;
+    }
     }
 }
 
@@ -1391,7 +1502,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         }
 
         DPRINTF("**** STREAMING (%d) ****\n", v);
-        assert(!loop);
+        /* A stream ignores LOOP (it only reaches the debug view) */
 
         ssl_index = d->vp.ssl[v].ssl_index;
         ssl_seg = d->vp.ssl[v].ssl_seg;
@@ -1434,20 +1545,29 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
             }
             return -1;
         }
-        assert(segment_length != 0);
         seg_len = (segment_length >> 0) & 0xffff;
         seg_cs = (segment_length >> 16) & 3;
         seg_spb = (segment_length >> 18) & 0x1f;
         seg_s = (segment_length >> 23) & 1;
-        assert(seg_cs == container_size_index);
-        assert((seg_spb + 1) == samples_per_block);
-        assert(seg_s == stereo);
+        if (segment_length == 0 || seg_len == 0 ||
+            seg_cs != container_size_index ||
+            (seg_spb + 1) != samples_per_block || seg_s != stereo) {
+            /* An SSL entry that disagrees with the voice's format: silence */
+            static bool warned_fmt;
+            if (!qatomic_xchg(&warned_fmt, true)) {
+                fprintf(stderr,
+                        "mcpx apu: voice %u SSL page %d (length 0x%x) "
+                        "disagrees with the voice format; silent until "
+                        "rewritten (reported once per run)\n",
+                        v, page, segment_length);
+            }
+            return -1;
+        }
         container_size_index = seg_cs;
         if (seg_cs == NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE_ADPCM) {
             sample_size = NV_PAVS_VOICE_CFG_FMT_SAMPLE_SIZE_S24;
         }
 
-        assert(seg_len > 0);
         ebo = seg_len - 1; // FIXME: Confirm seg_len-1 is last valid sample index
 
         DPRINTF("Segment: SSL%c[%d]\n", 'A' + ssl_index, ssl_seg);
@@ -1497,9 +1617,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
             if (adpcm_block_index != block_index) {
                 uint32_t linear_addr = block_index * block_size;
                 if (stream) {
+                    /* A partial last block (seg_len not a multiple of 64)
+                     * reads whole, bounded by RAM below */
                     hwaddr addr = segment_offset + linear_addr;
-                    int max_seg_byte = (seg_len >> 6) * block_size;
-                    assert(linear_addr + block_size <= max_seg_byte);
                     if (__builtin_expect(addr + block_size <= d->ram_size, 1)) {
                         memcpy(adpcm_block, &d->ram_ptr[addr], block_size);
                     } else {
@@ -2290,7 +2410,16 @@ static void voice_work_enqueue(MCPXAPUState *d, int v, int list)
 {
     VoiceWorkDispatch *vwd = &d->vp.voice_work_dispatch;
 
-    assert(vwd->queue_len < ARRAY_SIZE(vwd->queue));
+    if (__builtin_expect(vwd->queue_len >= ARRAY_SIZE(vwd->queue), 0)) {
+        static bool warned;
+        if (!qatomic_xchg(&warned, true)) {
+            fprintf(stderr, "mcpx apu: more than %d active voices in one "
+                    "frame (a voice list loops or lists share a voice); the "
+                    "rest skipped (reported once per run)\n",
+                    MCPX_HW_MAX_VOICES);
+        }
+        return;
+    }
     vwd->queue[vwd->queue_len++] = (VoiceWorkItem){
         .voice = v,
         .list = list,
@@ -2316,14 +2445,23 @@ static void voice_work_schedule(MCPXAPUState *d)
         // We currently assume that:
         //
         // - MP bin is constant
-        assert(!src || (src == MULTIPASS_BIN_MASK));
-        //
         // - MP voice always clears MP bin
-        assert(!src || (clr == MULTIPASS_BIN_MASK));
-        //
         // - MP source voices are ordered consecutively in voice lists
-        assert(src || (dst & MULTIPASS_BIN_MASK) ||
-               !(dirty & MULTIPASS_BIN_MASK));
+        //
+        // A guest that breaks them gets misgrouped multipass audio, not an
+        // abort: only the partition grouping below depends on them.
+        if ((src && src != MULTIPASS_BIN_MASK) ||
+            (src && clr != MULTIPASS_BIN_MASK) ||
+            (!src && !(dst & MULTIPASS_BIN_MASK) &&
+             (dirty & MULTIPASS_BIN_MASK))) {
+            static bool warned;
+            if (!qatomic_xchg(&warned, true)) {
+                fprintf(stderr, "mcpx apu: multipass voice layout this "
+                        "emulation doesn't group (voice %d: src 0x%x dst 0x%x "
+                        "clr 0x%x; reported once per run)\n",
+                        vwd->queue[i].voice, src, dst, clr);
+            }
+        }
 
         if ((dst & MULTIPASS_BIN_MASK) & ~dirty) {
             group = true;
