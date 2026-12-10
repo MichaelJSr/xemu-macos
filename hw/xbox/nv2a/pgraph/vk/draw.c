@@ -1126,7 +1126,9 @@ static void init_render_pass_state(PGRAPHState *pg, RenderPassState *state)
                                            VK_FORMAT_UNDEFINED;
 }
 
-static VkRenderPass create_render_pass(PGRAPHVkState *r, RenderPassState *state)
+static VkRenderPass create_render_pass_ex(PGRAPHVkState *r,
+                                          RenderPassState *state,
+                                          uint8_t clear_mask)
 {
     NV2A_VK_DPRINTF("Creating render pass");
 
@@ -1141,7 +1143,9 @@ static VkRenderPass create_render_pass(PGRAPHVkState *r, RenderPassState *state)
         attachments[num_attachments] = (VkAttachmentDescription){
             .format = state->color_format,
             .samples = VK_SAMPLE_COUNT_1_BIT,
-            .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+            .loadOp = (clear_mask & RP_CLEAR_COLOR) ?
+                          VK_ATTACHMENT_LOAD_OP_CLEAR :
+                          VK_ATTACHMENT_LOAD_OP_LOAD,
             .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
             .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
             .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
@@ -1159,9 +1163,13 @@ static VkRenderPass create_render_pass(PGRAPHVkState *r, RenderPassState *state)
         attachments[num_attachments] = (VkAttachmentDescription){
             .format = state->zeta_format,
             .samples = VK_SAMPLE_COUNT_1_BIT,
-            .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+            .loadOp = (clear_mask & RP_CLEAR_DEPTH) ?
+                          VK_ATTACHMENT_LOAD_OP_CLEAR :
+                          VK_ATTACHMENT_LOAD_OP_LOAD,
             .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+            .stencilLoadOp = (clear_mask & RP_CLEAR_STENCIL) ?
+                                 VK_ATTACHMENT_LOAD_OP_CLEAR :
+                                 VK_ATTACHMENT_LOAD_OP_LOAD,
             .stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE,
             .initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -1224,9 +1232,53 @@ static VkRenderPass create_render_pass(PGRAPHVkState *r, RenderPassState *state)
     return render_pass;
 }
 
+static VkRenderPass create_render_pass(PGRAPHVkState *r, RenderPassState *state)
+{
+    return create_render_pass_ex(r, state, 0);
+}
+
+/*
+ * @base with the attachments in @clear_mask cleared at load: compatible
+ * with it (load ops don't take part in render pass compatibility), so its
+ * pipelines and framebuffers serve. Kept beside the base passes (destroyed
+ * with them) but out of render_pass_lookup. VK_NULL_HANDLE when @base is
+ * none of ours.
+ */
+static VkRenderPass get_clear_render_pass(PGRAPHVkState *r, VkRenderPass base,
+                                          uint8_t clear_mask)
+{
+    RenderPassState state;
+    bool found = false;
+    for (int i = 0; i < r->render_passes->len; i++) {
+        RenderPass *p = &g_array_index(r->render_passes, RenderPass, i);
+        if (!p->clear_mask && p->render_pass == base) {
+            state = p->state;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        return VK_NULL_HANDLE;
+    }
+    for (int i = 0; i < r->render_passes->len; i++) {
+        RenderPass *p = &g_array_index(r->render_passes, RenderPass, i);
+        if (p->clear_mask == clear_mask &&
+            !memcmp(&p->state, &state, sizeof(state))) {
+            return p->render_pass;
+        }
+    }
+    RenderPass variant = {
+        .state = state,
+        .render_pass = create_render_pass_ex(r, &state, clear_mask),
+        .clear_mask = clear_mask,
+    };
+    g_array_append_vals(r->render_passes, &variant, 1);
+    return variant.render_pass;
+}
+
 static VkRenderPass add_new_render_pass(PGRAPHVkState *r, RenderPassState *state)
 {
-    RenderPass new_pass;
+    RenderPass new_pass = { 0 };
     memcpy(&new_pass.state, state, sizeof(*state));
     new_pass.render_pass = create_render_pass(r, state);
     g_array_append_vals(r->render_passes, &new_pass, 1);
@@ -2385,14 +2437,32 @@ static void begin_render_pass(PGRAPHState *pg)
 
     nv2a_vk_assert(r->framebuffer_index > 0);
 
+    /*
+     * A clear opening the pass over the whole render area: clear those
+     * attachments at load, saving the load of what the clear replaces
+     * (a full attachment read per pass on a tiled GPU). MoltenVK falls
+     * back to a load and a clear quad when the render area isn't the
+     * whole attachment.
+     */
+    VkRenderPass render_pass = r->render_pass;
+    r->pass_cleared = 0;
+    if (r->pass_clear_request) {
+        VkRenderPass v =
+            get_clear_render_pass(r, r->render_pass, r->pass_clear_request);
+        if (v != VK_NULL_HANDLE) {
+            render_pass = v;
+            r->pass_cleared = r->pass_clear_request;
+        }
+    }
+
     VkRenderPassBeginInfo render_pass_begin_info = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = r->render_pass,
+        .renderPass = render_pass,
         .framebuffer = r->flight[r->current_flight].framebuffers[r->framebuffer_index - 1],
         .renderArea.extent.width = vp_width,
         .renderArea.extent.height = vp_height,
-        .clearValueCount = 0,
-        .pClearValues = NULL,
+        .clearValueCount = r->pass_cleared ? 2 : 0,
+        .pClearValues = r->pass_cleared ? r->pass_clear_values : NULL,
     };
     nsprof_event(NSPROF_EV_RENDERPASS);
     vkCmdBeginRenderPass(r->command_buffer, &render_pass_begin_info,
@@ -3207,7 +3277,6 @@ void pgraph_vk_clear_surface(NV2AState *d, uint32_t parameter)
     pgraph_vk_begin_debug_marker(r, r->command_buffer,
         RGBA_BLUE, "Clear %08" HWADDR_PRIx,
         binding->vram_addr);
-    begin_draw(pg);
 
     // FIXME: What does hardware do when min >= max?
     // FIXME: What does hardware do when min >= surface size?
@@ -3239,49 +3308,94 @@ void pgraph_vk_clear_surface(NV2AState *d, uint32_t parameter)
         .layerCount = 1,
     };
 
+    bool clear_color = write_color && r->color_binding && !rect_empty;
+    const bool clear_all_color_channels =
+        (parameter & NV097_CLEAR_SURFACE_COLOR) ==
+        (NV097_CLEAR_SURFACE_R | NV097_CLEAR_SURFACE_G |
+         NV097_CLEAR_SURFACE_B | NV097_CLEAR_SURFACE_A);
+    float color_value[4] = { 0 };
+    if (clear_color) {
+        pgraph_get_clear_color(pg, color_value);
+    }
+
+    bool clear_zeta = write_zeta && r->zeta_binding && !rect_empty;
+    bool color_by_draw = clear_color && !clear_all_color_channels;
+    int stencil_value = 0;
+    float depth_value = 1.0;
+    VkImageAspectFlags zeta_aspect = 0;
+    if (clear_zeta) {
+        pgraph_get_clear_depth_stencil_value(pg, &depth_value, &stencil_value);
+        if (parameter & NV097_CLEAR_SURFACE_Z) {
+            zeta_aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
+        }
+        if ((parameter & NV097_CLEAR_SURFACE_STENCIL) &&
+            (r->zeta_binding->host_fmt.aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) {
+            zeta_aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        /* Stencil alone on a depth-only zeta clears nothing */
+        clear_zeta = zeta_aspect != 0;
+    }
+
+    /*
+     * Over the whole render area, a clear that opens the pass clears those
+     * attachments at load instead (begin_render_pass): the same values,
+     * without loading what they replace. An open pass keeps the clear in
+     * line (pass_cleared stays 0). A partial colour mask goes through the
+     * clear pipeline's draw, which also writes the zeta it clears (depth
+     * 0, stencil 0xff): that zeta stays in line, after the draw.
+     */
+    r->pass_clear_request = 0;
+    r->pass_cleared = 0;
+    if (!rect_empty && xmin == 0 && ymin == 0 &&
+        scissor_width == area_width && scissor_height == area_height) {
+        if (clear_color && clear_all_color_channels) {
+            r->pass_clear_request |= RP_CLEAR_COLOR;
+            memcpy(r->pass_clear_values[0].color.float32, color_value,
+                   sizeof(color_value));
+        }
+        if (clear_zeta && !color_by_draw) {
+            VkClearValue *v = &r->pass_clear_values[r->color_binding ? 1 : 0];
+            v->depthStencil.depth = depth_value;
+            v->depthStencil.stencil = stencil_value;
+            if (zeta_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) {
+                r->pass_clear_request |= RP_CLEAR_DEPTH;
+            }
+            if (zeta_aspect & VK_IMAGE_ASPECT_STENCIL_BIT) {
+                r->pass_clear_request |= RP_CLEAR_STENCIL;
+            }
+        }
+    }
+    begin_draw(pg);
+    uint8_t cleared = r->pass_cleared;
+    r->pass_clear_request = 0;
+    if (cleared) {
+        nsprof_event(NSPROF_EV_CLEAR_AT_LOAD);
+    }
+
     int num_attachments = 0;
     VkClearAttachment attachments[2];
 
-    if (write_color && r->color_binding && !rect_empty) {
-        const bool clear_all_color_channels =
-            (parameter & NV097_CLEAR_SURFACE_COLOR) ==
-            (NV097_CLEAR_SURFACE_R | NV097_CLEAR_SURFACE_G |
-             NV097_CLEAR_SURFACE_B | NV097_CLEAR_SURFACE_A);
-
-        if (clear_all_color_channels) {
+    if (clear_color && !(cleared & RP_CLEAR_COLOR)) {
+        if (!color_by_draw) {
             attachments[num_attachments] = (VkClearAttachment){
                 .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                 .colorAttachment = 0,
             };
-            pgraph_get_clear_color(
-                pg, attachments[num_attachments].clearValue.color.float32);
+            memcpy(attachments[num_attachments].clearValue.color.float32,
+                   color_value, sizeof(color_value));
             num_attachments++;
         } else {
             /* Through r->dyn, so the next draw restores both */
-            float blend_constants[4];
-            pgraph_get_clear_color(pg, blend_constants);
             dyn_set_scissor(r, &clear_rect.rect);
-            dyn_set_blend_constants(r, blend_constants);
+            dyn_set_blend_constants(r, color_value);
             vkCmdDraw(r->command_buffer, 3, 1, 0, 0);
         }
     }
 
-    if (write_zeta && r->zeta_binding && !rect_empty) {
-        int stencil_value = 0;
-        float depth_value = 1.0;
-        pgraph_get_clear_depth_stencil_value(pg, &depth_value, &stencil_value);
-
-        VkImageAspectFlags aspect = 0;
-        if (parameter & NV097_CLEAR_SURFACE_Z) {
-            aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
-        }
-        if ((parameter & NV097_CLEAR_SURFACE_STENCIL) &&
-            (r->zeta_binding->host_fmt.aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) {
-            aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
-        }
-
+    if (clear_zeta &&
+        !(cleared & (RP_CLEAR_DEPTH | RP_CLEAR_STENCIL))) {
         attachments[num_attachments++] = (VkClearAttachment){
-            .aspectMask = aspect,
+            .aspectMask = zeta_aspect,
             .clearValue.depthStencil.depth = depth_value,
             .clearValue.depthStencil.stencil = stencil_value,
         };

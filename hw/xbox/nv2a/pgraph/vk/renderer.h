@@ -62,7 +62,13 @@ typedef struct MemorySyncRequirement {
 typedef struct RenderPass {
     RenderPassState state;
     VkRenderPass render_pass;
+    uint8_t clear_mask; /* RP_CLEAR_*: load ops CLEAR (0: all LOAD) */
 } RenderPass;
+
+/* Attachments a render pass variant clears at load (begin_render_pass) */
+#define RP_CLEAR_COLOR   1
+#define RP_CLEAR_DEPTH   2
+#define RP_CLEAR_STENCIL 4
 
 
 
@@ -992,6 +998,16 @@ typedef struct PGRAPHVkState {
      * XEMU_VK_CLEAR_IN_PASS=0 gives each clear a pass of its own again.
      */
     bool clear_in_pass;
+    /*
+     * A clear that opens the next render pass and covers the render area
+     * whole asks for those attachments to be cleared at load (RP_CLEAR_*,
+     * values by attachment index) instead of loaded, then drawn over:
+     * pgraph_vk_clear_surface sets it around begin_draw, and
+     * begin_render_pass records what it cleared in pass_cleared.
+     */
+    uint8_t pass_clear_request;
+    uint8_t pass_cleared;
+    VkClearValue pass_clear_values[2];
     /* XEMU_VTX_SPAN_REFUTE=1; vertices the next bound draw reads. */
     bool vtx_span_refute;
     uint32_t refute_draw_vertices;

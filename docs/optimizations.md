@@ -33,7 +33,7 @@ tag `archive/windows-wave1-wip`.
 | `XEMU_KI_IDLE_HALT` | Normal mode, **default on**: the vCPU halts in the Xbox kernel's idle loop after spinning 50 µs per idle span (`helper_xemu_ki_idle`); `0` keeps spinning until the next interrupt. Deterministic mode halts at once. Threads + runtime |
 | `XEMU_BQL_SPIN` | Normal mode, **default on**: the vCPU polls a contended BQL with trylock for up to 10 µs before it sleeps (`bql_lock_spin`); `0` sleeps at once. The deterministic RR thread never spins. Threads + runtime |
 | `XEMU_INTERP_GATE` | Metal backend, **default on**: frame interpolation runs a mode only while a guest frame lasts `mode` refreshes of the display (4x drops to 2x, then off) and holds paced steps whole refreshes; `0` runs the configured mode every flip with the computed holds. Headless, GL and an unknown refresh rate keep the configured mode. MetalFX + presentation |
-| `XEMU_VK_CLEAR_IN_PASS` | Vulkan renderer, **default on**: NV097_CLEAR_SURFACE records into the open render pass (it ends the occlusion query, never the pass); `0` ends the pass around every clear (a full-surface load and store each). Kept because pass splits can move pixels on AGX and the null-renderer goldens never reach `vk/draw.c`. nsprof: `clears`, `rpcause_clear`. Vulkan renderer (pgraph/vk) |
+| `XEMU_VK_CLEAR_IN_PASS` | Vulkan renderer, **default on**: NV097_CLEAR_SURFACE records into the open render pass (it ends the occlusion query, never the pass); `0` ends the pass around every clear (a full-surface store each, and a load unless the clear covers the render area: then it clears at load, as any clear that opens a pass does since v0.16.8). Kept because pass splits can move pixels on AGX and the null-renderer goldens never reach `vk/draw.c`. nsprof: `clears`, `rpcause_clear`, `clear_at_load`. Vulkan renderer (pgraph/vk) |
 | `XEMU_NV2A_RESET_IRQ` | Both modes, **default on** (v0.16.1): a machine reset (`system_reset`, and the reset every load runs first) clears the NV2A interrupt enables and PGRAPH pending bits and recomputes the line, as power-on does; `0` keeps them (v0.16). Without it a pending GPU interrupt re-raised IRQ 3 before the guest ran, and about 1 windowed reset in 100 after a load hung in the kernel's GPU fence wait (0x800426d4). A correctness fix; the goldens don't reset after running. Reset lane, Part 11 |
 | `XEMU_OHCI_HCCA_FIRST` | Normal mode, **default on** (v0.16.1, `858e2af19f`): an OHCI frame writes HccaFrameNumber and Pad1 every frame and HccaDoneHead only with a done queue, then raises FNO, WDH and SF (OHCI 1.0a 7.1.4); `0` restores v0.16's order. It matters when a DMA access drops the BQL mid-frame (nv2a's surface access callback): the XDK USB driver lost the done queue and bugchecked 0x0A (Azurik's V22 boot hang, about 3% of real-time boots). Icount runs the frame on the vCPU thread, so the goldens can't verify it. USB (`hw/usb/hcd-ohci.c`, `ohci_hcca_first`) |
 | `XEMU_VBLANK_KQUEUE` | macOS normal mode, **default on**: the vblank thread waits for each deadline on one kqueue timer (`NOTE_CRITICAL`) and spins the last 25 µs, instead of `SDL_DelayPrecise`'s 1 ms nanosleep chunks; `=0` restores SDL's wait. Thread CPU 1.0% → 0.25% of a core at a 30 fps cap; frame rate unchanged |
@@ -852,6 +852,17 @@ are owed**.
   heavy-f1 holds the 60 fps cap at 0.5, 1 and 2 with flat PFIFO headroom
   (flip_idle 12.0-12.3 ms) and GPU 4-9%: no gain here; it is for weak
   GPUs (Intel Macs).
+- **Clears at load** (v0.16.8; `get_clear_render_pass`, nsprof
+  `clear_at_load`). A clear that opens a render pass over its whole render
+  area begins a variant of the pass whose load ops CLEAR those attachments
+  (compatible with the LOAD pass, so pipelines and framebuffers serve)
+  instead of loading them and drawing MoltenVK's clear quad over them.
+  heavy-f1 at surface scale 3 (Metal System Trace, MetalFX spatial to
+  3392x2544, load 48-72): 3 of its 4 clears a flip, Metal render encoders
+  7.0 -> 5.0-5.2 a frame, render-pass GPU time fragment 36.1-37.3 ->
+  28.5-32.8 ms/s and vertex 13.8-14.0 -> 11.2-11.5; offscreen det pictures
+  and RAM identical (cold boot, heavy-f1 f300). A GPU-bound gain: the
+  M2 Ultra stays at the cap either way.
 
 ### MetalFX + presentation
 
