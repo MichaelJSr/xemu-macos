@@ -65,6 +65,33 @@ as the 2026-10-18 comparison point.
 - `MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS` stays `0`. Published tags
   are immutable.
 
+## API credits
+
+- `claude-credits` spends the plan's monthly Claude Platform credits,
+  which sit apart from the subscription limits and expire each month.
+  MCP `credits_review` asks Fable or Opus about files, a diff, images or
+  text; `credits_bulk` runs one instruction over many items (batch is
+  half price); `credits_job` and `credits_status` go with them. Workflow
+  scripts use the CLI (`claude-credits review|bulk|job`). The API models
+  have no tools.
+- A Fable seat that hits the subscription's Fable limit sends its
+  text-only or image-judging work to Fable on credits instead of falling
+  back to Opus; work that needs tools still falls back to Opus (owner
+  decision 2026-12-09).
+- Use them on your own judgment, without asking. Good fits:
+  - a merge diff (upstream or community) against xemu-internals'
+    invariants;
+  - each upstream commit against the fork hazards (`config_spec.yml`
+    defaults, renamed `getenv` strings, 0F-map SSE opcodes that need
+    xemu-strict-cpuid rows, nv2a leaf handlers);
+  - the rare warnings among `build.log`'s ~1,000 known-noise ones;
+  - pgraph-tests DIFF images.
+- A reply is an opinion: verify it against the code. Credits are
+  optional, never a gate or a required step.
+- Never send anything from `~/Documents/xemu-dev/fixtures` (ISO, qcow2,
+  EEPROM, MCPX, flash BIOS) or a guest RAM dump, and never paste RAM
+  contents or digests as text.
+
 ## Skills (load on demand)
 
 `xemu-operate` (build, run, test, ship), `xemu-internals` (invariants,
