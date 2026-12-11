@@ -404,9 +404,10 @@ static void fe_dropped(bool *warned, uint32_t method, const char *what,
 
 /*
  * The voice a VP method names: VOICE_ON/RELEASE/OFF's handle field, FECV's
- * low 16 bits for VOICE_LOCK (as the FECV setters take it), FEAV's value
- * for an inherited VOICE_ON. Raw guest values, the 0xFFFF null handle
- * included. What the hardware does past its 256 voices is unknown: drop
+ * low 16 bits for VOICE_LOCK (as the FECV setters take it; a release past
+ * the table goes to voice_unlock_all), FEAV's value for an inherited
+ * VOICE_ON. Raw guest values, the 0xFFFF null handle included. What the
+ * hardware does past its 256 voices is unknown: drop
  * the method, as voice_handle_oob drops a register access, rather than
  * reach the asserts in is_voice_locked / voice_lock_locked /
  * voice_reset_filters, ssl[] past its end, or (VOICE_OFF) a notifier up to
@@ -590,6 +591,36 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
     return (qatomic_read(&d->vp.voice_locked[v / 64]) & mask) != 0;
 }
 
+/*
+ * VOICE_LOCK(0) while FECV names no voice. Guests lock a voice with
+ * SET_CURRENT_VOICE(h), VOICE_LOCK(1) and release it with VOICE_LOCK(0)
+ * (DirectSound, every voice update), and xemu keys each lock on FECV as
+ * that method finds it. OutRun 2 (Japan) sends a VOICE_LOCK with FECV past
+ * the voice table at a stage change: it aborted, and dropped it froze, as
+ * a lost release does (the voice it had locked stays locked, and the frame
+ * thread waits for it: voice_work_dispatch). Whatever the hardware keys its
+ * lock on, a release that names no voice can only end a lock the guest
+ * holds: release them all.
+ */
+static void voice_unlock_all(MCPXAPUState *d, uint32_t h)
+{
+    static bool warned;
+    int held = 0;
+
+    for (int i = 0; i < ARRAY_SIZE(d->vp.voice_locked); i++) {
+        held += ctpop64(qatomic_xchg(&d->vp.voice_locked[i], 0));
+    }
+    if (!qatomic_xchg(&warned, true)) {
+        fprintf(stderr,
+                "mcpx apu: voice unlock with out-of-range handle 0x%x "
+                "released all %d voice locks (reported once per run)\n",
+                (unsigned)h, held);
+    }
+    if (held && d->vp.unlock_waiter) {
+        qemu_cond_signal(&d->cond);
+    }
+}
+
 static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
                                int8_t value)
 {
@@ -617,6 +648,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     switch (method) {
     case NV1BA0_PIO_VOICE_LOCK: {
         uint16_t v = qatomic_read(&d->regs[NV_PAPU_FECV]);
+        if (v >= MCPX_HW_MAX_VOICES && !(argument & 1)) {
+            voice_unlock_all(d, v);
+            break;
+        }
         if (fe_voice_oob(d, method, v)) {
             break;
         }
@@ -2498,6 +2533,35 @@ static bool any_queued_voice_locked(MCPXAPUState *d)
 }
 
 /*
+ * How long a realtime frame waits for the guest to release a voice it
+ * locked. A guest holds a lock across a few MMIO writes; a lock still held
+ * after this lost its release (a release that named another voice, since
+ * locks are keyed on FECV), and waiting on stops the APU, and with it any
+ * game that waits for audio, for good.
+ */
+#define VOICE_UNLOCK_WAIT_NS (100 * SCALE_MS)
+
+static void release_stale_voice_locks(MCPXAPUState *d)
+{
+    VoiceWorkDispatch *vwd = &d->vp.voice_work_dispatch;
+    static bool warned;
+
+    for (int i = 0; i < vwd->queue_len; i++) {
+        uint16_t v = vwd->queue[i].voice;
+        if (!is_voice_locked(d, v)) {
+            continue;
+        }
+        if (!qatomic_xchg(&warned, true)) {
+            fprintf(stderr,
+                    "mcpx apu: voice %u still locked after %d ms; released "
+                    "(reported once per run)\n",
+                    v, (int)(VOICE_UNLOCK_WAIT_NS / SCALE_MS));
+        }
+        voice_lock_locked(d, v, false);
+    }
+}
+
+/*
  * Sum the partitions that ran, in partition order, into the frame's
  * mixbins, which arrive zeroed (se_frame): a fixed float order. A bin a
  * partition never wrote is +0, and adding +0 changes nothing: a mixbin
@@ -2537,6 +2601,7 @@ voice_work_dispatch(MCPXAPUState *d,
     /* Times for the Audio debug window, only while it reads them */
     bool timed = g_dbg_snapshot;
     int64_t start_time = timed ? qemu_clock_get_us(QEMU_CLOCK_REALTIME) : 0;
+    int64_t unlock_deadline = 0;
 
     while (true) {
         if (qatomic_read(&d->pause_requested)) {
@@ -2550,6 +2615,14 @@ voice_work_dispatch(MCPXAPUState *d,
          * first (mcpx_apu_vp_frame_would_block) and retries later instead.
          */
         if (d->det.enabled || !any_queued_voice_locked(d)) {
+            break;
+        }
+
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+        if (!unlock_deadline) {
+            unlock_deadline = now + VOICE_UNLOCK_WAIT_NS;
+        } else if (now >= unlock_deadline) {
+            release_stale_voice_locks(d);
             break;
         }
 
