@@ -87,6 +87,12 @@ About 15 min of local time on the release commit, before the tag:
    renderer changed, also C1 (+2-3 min): `scripts/bench-det.py
    --renderer offscreen -n 5 -t azurik-stream-e2 -i 'axis ly 1.0' -f 600
    kk=RC.app:XEMU_VK_DRIVER=kosmickrisp`, all five hashes equal.
+9. Started with step 1, on API credits: a review of the release's whole
+   diff, `credits_review` with `diff: "vA.B.C..HEAD"`, `role_file:
+   .claude/credits/xemu-reviewer.md` and the xemu-internals skill
+   attached (a big merge: one call per subsystem). Check each finding
+   against the code before the tag; a real one goes back through the
+   per-change tier.
 
 The notes' Validation line quotes this tier.
 

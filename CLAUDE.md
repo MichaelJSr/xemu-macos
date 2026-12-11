@@ -78,16 +78,27 @@ as the 2026-10-18 comparison point.
   text-only or image-judging work to Fable on credits instead of falling
   back to Opus; work that needs tools still falls back to Opus (owner
   decision 2026-12-09).
-- Use them on your own judgment, without asking. Good fits:
-  - a merge diff (upstream or community) against xemu-internals'
-    invariants;
-  - each upstream commit against the fork hazards (`config_spec.yml`
+- Spend them freely wherever they buy accuracy, without asking (owner
+  decision 2026-12-10): unused credit expires. Fable at high effort takes
+  2-5 min, so start a call first and run the local checks beside it.
+  Standing uses:
+  - every code commit the goldens row covers: a review of the working
+    diff (`diff: "HEAD"`) with `role_file:
+    .claude/credits/xemu-reviewer.md`, attaching
+    `.claude/skills/xemu-internals/SKILL.md` and the code around the
+    change; read it before committing;
+  - triage: a premise check of the leading hypothesis, with the log and
+    the code, before the first experiment;
+  - a merge diff (upstream or community) against the invariants, and
+    each upstream commit against the fork hazards (`config_spec.yml`
     defaults, renamed `getenv` strings, 0F-map SSE opcodes that need
-    xemu-strict-cpuid rows, nv2a leaf handlers);
-  - the rare warnings among `build.log`'s ~1,000 known-noise ones;
-  - pgraph-tests DIFF images.
-- A reply is an opinion: verify it against the code. Credits are
-  optional, never a gate or a required step.
+    xemu-strict-cpuid rows, nv2a leaf handlers) with `credits_bulk`;
+  - a release's whole diff (`docs/RELEASING-macos.md`);
+  - pgraph-tests DIFF images, shot diffs outside the KK bar, the rare
+    new warnings among `build.log`'s ~1,000 known-noise ones, and
+    players' logs against the code they name.
+- A reply is an opinion: verify it against the code before acting on
+  it. A failed or lapsed call never blocks a step: carry on without it.
 - Never send anything from `~/Documents/xemu-dev/fixtures` (ISO, qcow2,
   EEPROM, MCPX, flash BIOS) or a guest RAM dump, and never paste RAM
   contents or digests as text.
