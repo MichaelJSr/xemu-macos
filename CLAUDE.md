@@ -100,11 +100,10 @@ as the 2026-10-18 comparison point.
 - A reply is an opinion: verify it against the code before acting on
   it. A failed or lapsed call never blocks a step: carry on without it,
   and don't claim it (a commit body, a release's Validation line).
-- Never send anything from `~/Documents/xemu-dev/fixtures` (ISO, qcow2,
-  EEPROM, MCPX, flash BIOS) or a guest RAM dump, and never paste RAM
-  contents or digests as text: strip hash lines (bench-det, load-verify,
-  `xemu-ram-digest`) from a log before sending it, and keep digests out of
-  the files reviews attach (the skills).
+- Game data in pieces is fine to send whenever it helps (owner decision
+  2026-12-10): RAM excerpts and digests, logs, traces, disassembly,
+  screenshots. Whole images stay home: the fixtures' ISO, qcow2, EEPROM,
+  MCPX and flash BIOS, and full RAM dumps (the tool refuses them too).
 
 ## Skills (load on demand)
 
