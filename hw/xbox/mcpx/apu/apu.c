@@ -457,6 +457,8 @@ static void mcpx_apu_wait_for_idle(MCPXAPUState *d)
 
 static void mcpx_apu_resume(MCPXAPUState *d)
 {
+    /* A lock held across the pause is timed afresh (voice_work_dispatch) */
+    memset(d->vp.lock_since_ns, 0, sizeof(d->vp.lock_since_ns));
     qatomic_set(&d->pause_requested, false);
     qemu_cond_signal(&d->cond);
 }

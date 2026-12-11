@@ -117,6 +117,10 @@ typedef struct {
     uint64_t voice_locked[4];
     /* voice_work_dispatch waits for an unlock (d->lock; host state) */
     bool unlock_waiter;
+    /* Realtime: host ns each voice became locked, 0 unknown (host state) */
+    int64_t lock_since_ns[MCPX_HW_MAX_VOICES];
+    /* Realtime: voices whose release went missing (host state) */
+    uint64_t lock_suspect[4];
 
     struct {
         int current_entry;

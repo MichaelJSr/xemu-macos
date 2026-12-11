@@ -562,6 +562,11 @@ static void voice_lock_locked(MCPXAPUState *d, uint16_t v, bool lock)
     assert(v < MCPX_HW_MAX_VOICES);
 
     uint64_t mask = 1LL << (v % 64);
+    /* Stamped when the voice becomes locked: a re-lock doesn't restart it */
+    if (lock && !d->det.enabled &&
+        !(qatomic_read(&d->vp.voice_locked[v / 64]) & mask)) {
+        d->vp.lock_since_ns[v] = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    }
     /*
      * is_voice_locked() reads this word with qatomic_read; match the
      * contract here so any future lock-free reader sees a coherent
@@ -596,11 +601,11 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
  * SET_CURRENT_VOICE(h), VOICE_LOCK(1) and release it with VOICE_LOCK(0)
  * (DirectSound, every voice update), and xemu keys each lock on FECV as
  * that method finds it. OutRun 2 (Japan) sends a VOICE_LOCK with FECV past
- * the voice table at a stage change: it aborted, and dropped it froze, as
- * a lost release does (the voice it had locked stays locked, and the frame
- * thread waits for it: voice_work_dispatch). Whatever the hardware keys its
- * lock on, a release that names no voice can only end a lock the guest
- * holds: release them all.
+ * the voice table at a stage change: it aborted, and dropped it froze,
+ * which fits a lost release (the voice it had locked stays locked, and the
+ * frame thread waits for it: voice_work_dispatch). What the hardware does
+ * is unknown; a release that names no voice is taken to end the locks the
+ * guest holds, all of them.
  */
 static void voice_unlock_all(MCPXAPUState *d, uint32_t h)
 {
@@ -654,6 +659,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         }
         if (fe_voice_oob(d, method, v)) {
             break;
+        }
+        if (!(argument & 1)) {
+            /* A release that names the voice: its locks work again */
+            d->vp.lock_suspect[v / 64] &= ~(1ULL << (v % 64));
         }
         voice_lock_locked(d, v, argument & 1);
         break;
@@ -2533,17 +2542,27 @@ static bool any_queued_voice_locked(MCPXAPUState *d)
 }
 
 /*
- * How long a realtime frame waits for the guest to release a voice it
- * locked. A guest holds a lock across a few MMIO writes; a lock still held
- * after this lost its release (a release that named another voice, since
- * locks are keyed on FECV), and waiting on stops the APU, and with it any
- * game that waits for audio, for good.
+ * How long one voice may stay locked before a realtime frame stops waiting
+ * for it. A guest holds a lock across a few MMIO writes, so a voice locked
+ * this long has most likely lost its release (one that named another
+ * voice: locks are keyed on FECV), and waiting on stops the APU, and with
+ * it any game that waits for audio, for good. Timed per voice from when it
+ * became locked, so a burst of lock/update/release sequences never trips
+ * it, and the time the VM spends paused doesn't count (the stamps are
+ * cleared at every resume). A voice released this way is suspect until
+ * the guest releases it by name, and its next locks get the short wait: a
+ * guest that loses every release of a voice would otherwise stall each
+ * frame that meets one of its locks for the full wait.
  */
 #define VOICE_UNLOCK_WAIT_NS (100 * SCALE_MS)
+#define VOICE_SUSPECT_WAIT_NS (2 * SCALE_MS)
 
-static void release_stale_voice_locks(MCPXAPUState *d)
+/* Release the queued voices locked too long; true while any stays locked. */
+static bool release_stale_voice_locks(MCPXAPUState *d)
 {
     VoiceWorkDispatch *vwd = &d->vp.voice_work_dispatch;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    bool waiting = false;
     static bool warned;
 
     for (int i = 0; i < vwd->queue_len; i++) {
@@ -2551,14 +2570,27 @@ static void release_stale_voice_locks(MCPXAPUState *d)
         if (!is_voice_locked(d, v)) {
             continue;
         }
+        if (!d->vp.lock_since_ns[v]) {
+            /* Locked before a load or a pause: time it from now */
+            d->vp.lock_since_ns[v] = now;
+        }
+        uint64_t bit = 1ULL << (v % 64);
+        bool suspect = d->vp.lock_suspect[v / 64] & bit;
+        if (now - d->vp.lock_since_ns[v] <
+            (suspect ? VOICE_SUSPECT_WAIT_NS : VOICE_UNLOCK_WAIT_NS)) {
+            waiting = true;
+            continue;
+        }
         if (!qatomic_xchg(&warned, true)) {
             fprintf(stderr,
-                    "mcpx apu: voice %u still locked after %d ms; released "
+                    "mcpx apu: voice %u locked for over %d ms; released "
                     "(reported once per run)\n",
                     v, (int)(VOICE_UNLOCK_WAIT_NS / SCALE_MS));
         }
         voice_lock_locked(d, v, false);
+        d->vp.lock_suspect[v / 64] |= bit;
     }
+    return waiting;
 }
 
 /*
@@ -2601,7 +2633,6 @@ voice_work_dispatch(MCPXAPUState *d,
     /* Times for the Audio debug window, only while it reads them */
     bool timed = g_dbg_snapshot;
     int64_t start_time = timed ? qemu_clock_get_us(QEMU_CLOCK_REALTIME) : 0;
-    int64_t unlock_deadline = 0;
 
     while (true) {
         if (qatomic_read(&d->pause_requested)) {
@@ -2614,15 +2645,8 @@ voice_work_dispatch(MCPXAPUState *d,
          * the guest has locked cannot be unlocked here; the tick checks
          * first (mcpx_apu_vp_frame_would_block) and retries later instead.
          */
-        if (d->det.enabled || !any_queued_voice_locked(d)) {
-            break;
-        }
-
-        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
-        if (!unlock_deadline) {
-            unlock_deadline = now + VOICE_UNLOCK_WAIT_NS;
-        } else if (now >= unlock_deadline) {
-            release_stale_voice_locks(d);
+        if (d->det.enabled || !any_queued_voice_locked(d) ||
+            !release_stale_voice_locks(d)) {
             break;
         }
 
@@ -2928,6 +2952,8 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
     memset(d->vp.hrtf_submix, 0, sizeof(d->vp.hrtf_submix));
     memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));
     memset(d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
+    memset(d->vp.lock_since_ns, 0, sizeof(d->vp.lock_since_ns));
+    memset(d->vp.lock_suspect, 0, sizeof(d->vp.lock_suspect));
     for (int v = 0; v < ARRAY_SIZE(d->vp.filters); v++) {
         hrtf_filter_init(&d->vp.filters[v].hrtf);
     }
