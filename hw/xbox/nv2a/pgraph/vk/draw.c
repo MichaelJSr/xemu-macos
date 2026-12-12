@@ -1737,15 +1737,21 @@ static void pgraph_vk_get_raster_state(PGRAPHState *pg, RasterState *rs)
     }
 
     /*
-     * The logic op replaces blending (Vulkan then treats blending as off).
-     * Only drivers with the logicOp feature get it: Metal has no logic
-     * ops, so MoltenVK draws as it always has.
+     * The logic op replaces blending. Vulkan says blending is then off,
+     * but RADV keeps blending (upstream 59ea2b3ea5, nxdk_pgraph_tests
+     * Logic_op BlendPrecedence), so turn it off in the key too, with the
+     * fields it ignores zeroed. Only drivers with the logicOp feature get
+     * it: Metal has no logic ops, so MoltenVK draws as it always has.
      */
     if ((blend & NV_PGRAPH_BLEND_LOGICOP_ENABLE) && r->color_binding &&
         r->enabled_physical_device_features.logicOp) {
         uint32_t logic_op = GET_MASK(blend, NV_PGRAPH_BLEND_LOGICOP);
         nv2a_vk_bounds_check(logic_op < ARRAY_SIZE(pgraph_blend_logicop_vk_map));
         rs->logic_op = 1 + pgraph_blend_logicop_vk_map[logic_op];
+        rs->blend_enable = VK_FALSE;
+        rs->blend_src_factor = 0;
+        rs->blend_dst_factor = 0;
+        rs->blend_op = 0;
     }
 }
 
