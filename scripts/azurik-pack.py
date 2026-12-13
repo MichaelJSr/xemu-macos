@@ -83,25 +83,62 @@ with open(os.path.join(REPO, 'scripts/det-goldens.json')) as _f:
 # The oracles that live only in README prose (tests/azurik/README.md and the
 # packs' own): v0.15's, all matched again on v0.16.6 (2026-11-24). An
 # intentional move edits them here, with the reason, in the same commit.
+# Moved by the APU front-end trap rework (2026-12-12): DirectSound's
+# idle-voice handler now runs once per trap and takes its voice off the list
+# as on hardware, and under icount the APU keeps pace with guest time (it
+# lost an EP period per trap, 1.3-1.8% behind), so RAM, the song's WAV and
+# voice numbering, and where a level load stands at a fixed frame move; the
+# replays' ticks, the physics verdicts, 03's checks and the song's solve hold.
 START12 = dict({s['tag']: s['start12'] for s in SCENES['scenes']}, **{MOVIE['tag']: MOVIE['start12']},
                **{'vanilla-flat': 'f576b2d7a6c6', 'vanilla-wall': '3338c3020d4e',   # 02's starts
                   'vanilla-ocean': '8260ec3afeff', 'vanilla-enemy': '75b9730025dd'})
-RAM01 = {'w2-walk-pickup': ('aad6cc27fbb1', '7e4e74cc76a6'),   # at the start halt, after the last tick
+RAM01 = {'w2-walk-pickup': ('f64847a405b6', '368cef367395'),   # at the start halt, after the last tick
          'w1-seg0': ('58df07e54b9d', None)}                    # w1's end follows its A press
 POPUP01 = [415]   # w1: entry records when the popup stalls the ticks; one A press clears it
-END02 = {'walk': '132499b74127', 'roll': 'c2ed673c127e', 'jump': '73bc237f6888',
-         'swim': 'e577eeb299db', 'beach-jump': 'e8f55d06b95d', 'beach-flaps': '551b98fbd735',
-         'enemy-hits': '75b7170edc8f', 'ledge-j14': 'ff2d63cd224a', 'ledge-j16': '81a3f3917563',
-         'ledge-j28': 'a105d33c0908', 'ledge-j30': '47dd2d11f4c5'}
+END02 = {'walk': 'd46ce0fed455', 'roll': '455b6544b4b7', 'jump': 'c3f858d5d5fd',
+         'swim': 'cb4e7b5551c3', 'beach-jump': 'd3e6fb2e4b04', 'beach-flaps': '0da346a3042f',
+         'enemy-hits': '4f5a3fb2b9dd', 'ledge-j14': '2f81dc56b9d3', 'ledge-j16': '15c9c0827f1a',
+         'ledge-j28': 'e52f17b043ed', 'ledge-j30': '6b3ecbab6349'}
 COLD02 = {'level': 'levels/training_room', 'preview': False,   # the D98 EEPROM: no save preview
           'text': [979408, 0]}           # default.xbe's .text in guest RAM: bytes read, bytes differing
 CHECK03 = {'vanilla-rz-e2-cart': {'paths': ['+245 levels/earth/e5']},
            'vanilla-rz-e7-keylord': {'damage': {'player': 0, 'others': 12, 'first': 207}}}
-O05 = {'loads': [[4, 'bink:death.bik', None], [6046, 'levels/death/d2', 'D1_D2_Fall']],
-       'dvd': 50307072, 'hdd_wr': 65024, 'frames': 6946}
+O05 = {'loads': [[4, 'bink:death.bik', None], [6047, 'levels/death/d2', 'D1_D2_Fall']],
+       'dvd': 50307072, 'hdd_wr': 65024, 'frames': 6947}   # F2 + 900: d2 loads a frame later
 CUT05 = {'dvd_to_F1': 8192, 'dvd_F1_F2': 50298880, 'hdd_wr_F1': 65024}   # HDD writes all before F1
-RAM05 = {'null': '9ab9c0158f03', 'offscreen': '10b5a35aa66b'}   # offscreen: MoltenVK's
+RAM05 = {'null': 'd70efb86c2e4', 'offscreen': '3d242e7e429e'}   # offscreen: MoltenVK's (fast math on)
 STOPS10 = {'end': 51, 'guest': 72}   # the voice log's stop rows by why
+# Over the packs' results-v0.15.json (the trap rework above): 04's warps'
+# RAM and, where the load still streams at the cut, block totals; 10's RAM,
+# WAV and voice log (the same events in the same frames give or take a few,
+# other hardware voice numbers, and one 3D voice's pitch a unit off, so 46
+# distinct start rates; the song still ends on the solve's sample).
+TOUR16 = {
+    'levels/air/a1': {'ram12': '37654280ce10'},
+    'levels/air/a3': {'ram12': 'e89689cfa5a2'},
+    'levels/air/a5': {'ram12': 'df8b2f21d557'},
+    'levels/air/a6': {'ram12': '8469e08f6368', 'block': {'ide0-hd0 r': {'rows': 503, 'bytes': 12216832}, 'ide0-hd0 w': {'rows': 1398, 'bytes': 21989376}, 'ide0-cd1 r': {'rows': 254, 'bytes': 22972416}}, 'block_rows': 2155, 'blockstats': {'ide0-hd0': {'rd': 12216832, 'wr': 21989376}, 'ide0-cd1': {'rd': 22972416, 'wr': 0}}},
+    'levels/air/airship': {'ram12': 'c7342f232db2'},
+    'levels/death/d1': {'ram12': 'eb8e39e4b3d2'},
+    'levels/death/d2': {'ram12': 'd13190d1ddbc'},
+    'levels/earth/e2': {'ram12': '05e90d443ed0'},
+    'levels/earth/e5': {'ram12': 'fef908309fa7', 'block': {'ide0-hd0 r': {'rows': 935, 'bytes': 18299392}, 'ide0-hd0 w': {'rows': 2841, 'bytes': 44699648}, 'ide0-cd1 r': {'rows': 952, 'bytes': 45666304}}, 'block_rows': 4728, 'blockstats': {'ide0-hd0': {'rd': 18299392, 'wr': 44699648}, 'ide0-cd1': {'rd': 45666304, 'wr': 0}}},
+    'levels/earth/e6': {'ram12': '88572d058f65'},
+    'levels/earth/e7': {'ram12': '292bf73caf9e', 'block': {'ide0-hd0 r': {'rows': 406, 'bytes': 7962624}, 'ide0-hd0 w': {'rows': 3214, 'bytes': 51511296}, 'ide0-cd1 r': {'rows': 938, 'bytes': 51441664}}, 'block_rows': 4558},
+    'levels/fire/f1': {'ram12': '96ca6c01356f'},
+    'levels/fire/f2': {'ram12': 'ac15768719d9', 'block': {'ide0-hd0 r': {'rows': 519, 'bytes': 10988544}, 'ide0-hd0 w': {'rows': 7198, 'bytes': 115467264}, 'ide0-cd1 r': {'rows': 2048, 'bytes': 115396608}}, 'block_rows': 9765},
+    'levels/fire/f3': {'ram12': 'f235ccb37def', 'block': {'ide0-hd0 r': {'rows': 463, 'bytes': 11208192}, 'ide0-hd0 w': {'rows': 3505, 'bytes': 56174080}, 'ide0-cd1 r': {'rows': 938, 'bytes': 56098816}}, 'blockstats': {'ide0-hd0': {'rd': 11208192, 'wr': 56174080}, 'ide0-cd1': {'rd': 56098816, 'wr': 0}}},
+    'levels/fire/f4': {'ram12': '578d3fdba47d', 'block': {'ide0-hd0 r': {'rows': 612, 'bytes': 15518208}, 'ide0-hd0 w': {'rows': 4733, 'bytes': 75362816}, 'ide0-cd1 r': {'rows': 1395, 'bytes': 76341248}}, 'block_rows': 6740, 'blockstats': {'ide0-hd0': {'rd': 15518208, 'wr': 75362816}, 'ide0-cd1': {'rd': 76341248, 'wr': 0}}},
+    'levels/fire/f6': {'ram12': '9048c81efada', 'block': {'ide0-hd0 r': {'rows': 485, 'bytes': 11434496}, 'ide0-hd0 w': {'rows': 1342, 'bytes': 21076480}, 'ide0-cd1 r': {'rows': 469, 'bytes': 22061056}}, 'block_rows': 2296, 'blockstats': {'ide0-hd0': {'rd': 11434496, 'wr': 21076480}, 'ide0-cd1': {'rd': 22061056, 'wr': 0}}},
+    'levels/life': {'ram12': '9406fb822fcd'},
+    'levels/town': {'ram12': '7a7844eebf24', 'block': {'ide0-hd0 r': {'rows': 977, 'bytes': 21933056}, 'ide0-hd0 w': {'rows': 18, 'bytes': 65024}}, 'block_rows': 995, 'blockstats': {'ide0-hd0': {'rd': 21933056, 'wr': 65024}, 'ide0-cd1': {'rd': 0, 'wr': 0}}},
+    'levels/water/w1': {'ram12': '9504da0fc7c5', 'block': {'ide0-hd0 r': {'rows': 510, 'bytes': 14670848}, 'ide0-hd0 w': {'rows': 18, 'bytes': 65024}}, 'block_rows': 528, 'blockstats': {'ide0-hd0': {'rd': 14670848, 'wr': 65024}, 'ide0-cd1': {'rd': 0, 'wr': 0}}},
+    'levels/water/w2': {'ram12': '466c57c33af8'},
+    'levels/water/w3': {'ram12': 'd70832b8459d', 'block': {'ide0-hd0 r': {'rows': 581, 'bytes': 11763712}, 'ide0-hd0 w': {'rows': 32, 'bytes': 72192}, 'ide0-cd1 r': {'rows': 12, 'bytes': 1060864}}, 'block_rows': 625, 'blockstats': {'ide0-hd0': {'rd': 11763712, 'wr': 72192}, 'ide0-cd1': {'rd': 1060864, 'wr': 0}}},
+    'levels/water/w4': {'ram12': 'cf9d10cad96f'},
+}
+SONG16 = {'ram12': 'b731d30ed079', 'wav': ['46b5457d2524', 2561536], 'start_rates': 46,
+          'sha12_from_load': '4e21a507da75'}
 
 ICOUNT = 'shift=2,align=off,sleep=off'
 TICK, ENTRY, CAM, RET1, RET2, LOAD = 0x8CCC0, 0x8C230, 0x85276, 0x8C3F1, 0x8C401, 0x53750
@@ -595,7 +632,7 @@ def blockstats(vm):
 def case_04(ctx, level):
     """Pack 04: one level's recorded warp from vanilla-beach-shield5 under the
     block log: RAM, block-log totals, blockstats deltas."""
-    exp = TOUR['levels'][level]
+    exp = dict(TOUR['levels'][level], **TOUR16.get(level, {}))
     vm = ctx.launch(sets=KEYMAP232)
     base = vm.loadvm(TOUR['tag'])
     got = {'start12': vm.ram()}
@@ -705,11 +742,11 @@ def case_10(ctx, engine, replays):
         got[p + 'voice'] = voice_summary(voice, base)
         recs = vm.hits(hid)
         got[p + 'setup'] = [sum('set' in x for x in recs), sum(1 for x in recs if x.get('unwritten'))]
-        want.update({p + 'start12': SONG['start12'], p + 'ram': SONG15['a']['ram12'],
-                     p + 'wav': [rep['wav']['sha12'], rep['wav']['samples']], p + 'setup': [1, 0],
+        want.update({p + 'start12': SONG['start12'], p + 'ram': SONG16['ram12'],
+                     p + 'wav': SONG16['wav'], p + 'setup': [1, 0],
                      p + 'voice': {'rows': rep['voice']['rows'], 'events': rep['voice']['events'],
-                                   'stops': STOPS10, 'rates': rep['voice']['start_rates'],
-                                   'sha': rep['voice']['sha12_from_load']}})
+                                   'stops': STOPS10, 'rates': SONG16['start_rates'],
+                                   'sha': SONG16['sha12_from_load']}})
     with open(vm.log, errors='replace') as f:
         log = f.read()
     got['engine'] = ('upstream' if 'xemu: DSP JIT enabled (dsp56300 backend)' in log else

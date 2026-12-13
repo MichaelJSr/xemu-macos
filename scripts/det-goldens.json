@@ -1,5 +1,5 @@
 {
-  "_doc": "Deterministic golden RAM hashes (sha256[:16]) that bench-det --check asserts, by the binary's host arch and the config's mem_limit. Each run is a fresh process. Arms on any other key, or with a refuter in their env, are checked for agreement only.",
+  "_doc": "Deterministic golden RAM hashes (sha256[:16]) that bench-det --check asserts, by the binary's host arch and the config's mem_limit. Each run is a fresh process. Arms on any other key, or with a refuter in their env, are checked for agreement only. Last moved 2026-12-12: the APU front-end trap rework (mcpx/apu).",
   "runs": {
     "heavy-f1": {"tag": "azurik-heavy-f1", "frames": 1200, "hash_at": "300,1200", "input": []},
     "stream-e2": {"tag": "azurik-stream-e2", "frames": 600, "hash_at": "", "input": ["axis ly 1.0"]},
@@ -7,19 +7,19 @@
   },
   "arm64": {
     "128": {
-      "heavy-f1": {"f300": "6a553d8c7727c6c6", "f1200": "037271ebadb297c5"},
-      "stream-e2": {"f600": "1e98a85ee122f87c"},
-      "cold-boot": {"f900": "9ffd0e1d2e1f36ea", "f1800": "85dec4a26bcb49e9"}
+      "heavy-f1": {"f300": "41a9bfa49a95f636", "f1200": "017f4e7280236b44"},
+      "stream-e2": {"f600": "71d97700f7f7b820"},
+      "cold-boot": {"f900": "3a71595f064229e5", "f1800": "8bc05abce88e69e3"}
     }
   },
   "d98": {
-    "_doc": "bench-det --check d98 (AZURIK_FX): tests/azurik pack 03's scenes (tests/azurik/03-heavy-scenes/scenes.json) at +300/+600 on the Modkit's D98 config, drive and vanilla.iso. v0.15's oracles (tests/azurik/README.md); all four reproduced on v0.16.3-20-g3cacaf5678 on 2026-10-25, as on v0.16.x in October's lane runs.",
+    "_doc": "bench-det --check d98 (AZURIK_FX): tests/azurik pack 03's scenes (tests/azurik/03-heavy-scenes/scenes.json) at +300/+600 on the Modkit's D98 config, drive and vanilla.iso. v0.15's oracles (tests/azurik/README.md); all four reproduced on v0.16.3-20-g3cacaf5678 on 2026-10-25, as on v0.16.x in October's lane runs. Moved with the main goldens on 2026-12-12 by the APU front-end trap rework (DirectSound's idle-voice handler runs once per trap and the APU keeps pace with guest time under icount).",
     "arm64": {
       "128": {
-        "vanilla-rz-new": {"f300": "6279ea3c0b21c696", "f600": "846baeb5cb4fa7a1"},
-        "vanilla-rz-e6-song": {"f300": "7a3f20f0ba7d0671", "f600": "6835875d7dd0ed2e"},
-        "vanilla-rz-e7-keylord": {"f300": "6f17e002086d441b", "f600": "b9cd6a0527ced223"},
-        "vanilla-rz-e2-cart": {"f300": "2b6adc99d21bf19c", "f600": "7f0156a86e5f6454"}
+        "vanilla-rz-new": {"f300": "09d4382186e7a4a7", "f600": "e75f8c43961b0827"},
+        "vanilla-rz-e6-song": {"f300": "2779f2e7cef9d696", "f600": "57d644bddb30ef65"},
+        "vanilla-rz-e7-keylord": {"f300": "0ad3800fad39671d", "f600": "d97d3df47b808bc9"},
+        "vanilla-rz-e2-cart": {"f300": "71f3f68ec47752bc", "f600": "0f8ae7856eacaa14"}
       }
     }
   }

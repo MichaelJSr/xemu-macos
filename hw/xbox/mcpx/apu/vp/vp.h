@@ -102,6 +102,39 @@ typedef struct VoiceWorkDispatch {
     int queue_len;
 } VoiceWorkDispatch;
 
+/*
+ * The PIO FIFO in front of the FE: VP methods the guest writes while the FE
+ * is trapped or halted wait here, in order, until it runs again (vp.c,
+ * fe_fifo_push / mcpx_apu_vp_fe_resume). PIO_FREE reads 0x80 bytes when it
+ * is empty, so the hardware's holds 32 four-byte methods; past those the
+ * rest is slack (vp_read).
+ */
+#define MCPX_FE_FIFO_SLOTS 32
+#define MCPX_FE_FIFO_CAP 4096
+
+typedef struct MCPXAPUFEMethod {
+    uint32_t method;
+    uint32_t argument;
+} MCPXAPUFEMethod;
+
+/*
+ * The setup engine's walk over the voice lists, which stops at an idle
+ * voice until the guest's handler lets the FE run again (vp.c, vp_walk).
+ */
+typedef struct MCPXAPUVPWalk {
+    bool active;        /* a frame's walk is under way */
+    bool ready;         /* walked; the voices wait for dispatch (icount) */
+    bool trapped;       /* stopped at `voice` with SE2FE_IDLE_VOICE posted */
+    int32_t list;       /* the list being walked, 0-2 */
+    int32_t steps;      /* voices visited in that list */
+    uint32_t voice;     /* where it stopped (0xFFFF: not stopped) */
+    uint64_t visited[4]; /* voices this frame's walk has been at */
+    /* Realtime: host ns the FE was first seen trapped, 0 none (host state) */
+    int64_t trapped_since_ns;
+    /* Deterministic mode: virtual ns of the trap or its last re-raise */
+    int64_t trap_vns;
+} MCPXAPUVPWalk;
+
 typedef struct {
     MemoryRegion mmio;
     VoiceWorkDispatch voice_work_dispatch;
@@ -122,6 +155,13 @@ typedef struct {
     /* Realtime: voices whose release went missing (host state) */
     uint64_t lock_suspect[4];
 
+    MCPXAPUVPWalk walk;
+    struct {
+        MCPXAPUFEMethod entries[MCPX_FE_FIFO_CAP];
+        uint32_t head;
+        uint32_t count; /* written under d->lock, read lock-free (PIO_FREE) */
+    } fe_fifo;
+
     struct {
         int current_entry;
         // FIXME: Stored in RAM
@@ -139,10 +179,19 @@ extern const MemoryRegionOps vp_ops;
 
 void mcpx_apu_vp_init(MCPXAPUState *d);
 void mcpx_apu_vp_finalize(MCPXAPUState *d);
+bool mcpx_apu_vp_walk(MCPXAPUState *d);
+bool mcpx_apu_vp_frame_mid(MCPXAPUState *d);
+bool mcpx_apu_vp_dispatch_would_block(MCPXAPUState *d);
 void mcpx_apu_vp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME]);
 void mcpx_apu_vp_reset(MCPXAPUState *d);
 bool mcpx_apu_vp_frame_would_block(MCPXAPUState *d);
+bool mcpx_apu_vp_fe_runs(MCPXAPUState *d);
+void mcpx_apu_vp_fe_resume(MCPXAPUState *d);
+bool mcpx_apu_vp_trap_overdue(MCPXAPUState *d, int64_t now_ns);
+bool mcpx_apu_vp_trap_overdue_det(MCPXAPUState *d, int64_t now_vns);
 extern const VMStateDescription vmstate_vp_voice_history;
+extern const VMStateDescription vmstate_vp_fe_fifo;
+extern const VMStateDescription vmstate_vp_walk;
 void mcpx_apu_vp_history_pre_save(MCPXAPUState *d);
 void mcpx_apu_vp_history_post_load(MCPXAPUState *d);
 

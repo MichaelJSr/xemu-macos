@@ -29,12 +29,19 @@
 
 MCPXAPUState *g_state; // Used via debug handlers
 
+/* Deterministic mode's tick period and retry delay (mcpx_apu_det_tick) */
+#define APU_DET_PERIOD_NS_NUM 16000000 /* 256 / 48000 s = 16e6 / 3 ns */
+#define APU_DET_PERIOD_NS_DEN 3
+#define APU_DET_RETRY_NS 20000
+
+/*
+ * The PCI line follows ISTS & IEN. FETINTSTS is set by the idle-voice trap
+ * itself (fe_method), once: deriving it from FECTL raised it again after the
+ * guest's ack while the FE was still trapped, and for a halted FE (the mask
+ * tested 0xE0, which HALTED's 0x80 matches).
+ */
 static void update_irq(MCPXAPUState *d)
 {
-    if (qatomic_read(&d->regs[NV_PAPU_FECTL]) &
-        NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
-        qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_FETINTSTS);
-    }
     uint32_t ien = qatomic_read(&d->regs[NV_PAPU_IEN]);
     uint32_t ists = qatomic_read(&d->regs[NV_PAPU_ISTS]);
     if ((ien & NV_PAPU_ISTS_GINTSTS) &&
@@ -81,7 +88,45 @@ static void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
         update_irq(d);
         qemu_cond_broadcast(&d->cond);
         break;
+    case NV_PAPU_IEN:
+        qatomic_set(&d->regs[addr], val);
+        update_irq(d);
+        break;
     case NV_PAPU_FECTL:
+        /*
+         * BQL then d->lock, as gp_write: methods that waited while the FE
+         * was held run now, before the guest's next instruction, and a walk
+         * stopped at an idle voice goes on: the frame thread wakes, and a
+         * deterministic tick comes early rather than a period later (one
+         * period per idle voice slowed the APU's clock).
+         */
+        qemu_mutex_lock(&d->lock);
+        qatomic_set(&d->regs[addr], val);
+        d->vp.walk.trapped_since_ns = 0;
+        mcpx_apu_vp_fe_resume(d);
+        if (d->det.enabled && mcpx_apu_vp_fe_runs(d) &&
+            mcpx_apu_vp_frame_mid(d)) {
+            timer_mod_anticipate_ns(d->det.timer,
+                                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                        APU_DET_RETRY_NS);
+        }
+        qemu_mutex_unlock(&d->lock);
+        qemu_cond_broadcast(&d->cond);
+        break;
+    case NV_PAPU_TVL2D:
+    case NV_PAPU_CVL2D:
+    case NV_PAPU_NVL2D:
+    case NV_PAPU_TVL3D:
+    case NV_PAPU_CVL3D:
+    case NV_PAPU_NVL3D:
+    case NV_PAPU_TVLMP:
+    case NV_PAPU_CVLMP:
+    case NV_PAPU_NVLMP:
+        /* The walk reads and moves them under d->lock (mcpx_apu_vp_walk) */
+        qemu_mutex_lock(&d->lock);
+        qatomic_set(&d->regs[addr], val);
+        qemu_mutex_unlock(&d->lock);
+        break;
     case NV_PAPU_SECTL:
         qatomic_set(&d->regs[addr], val);
         qemu_cond_broadcast(&d->cond);
@@ -227,12 +272,23 @@ static void throttle(MCPXAPUState *d)
     }
 }
 
-static void se_frame(MCPXAPUState *d)
+/*
+ * Run a frame, or what is left of one: true once it is done. False while
+ * its voice-list walk is stopped at an idle voice (the FE trapped or held:
+ * frames are gated until the guest lets it run) or, in deterministic mode,
+ * while a walked frame's voice is locked by the guest; the next call goes on
+ * from there.
+ */
+static bool se_frame(MCPXAPUState *d)
 {
-    mcpx_apu_update_dsp_preference(d);
-    mcpx_debug_begin_frame();
-    g_dbg.gp_realtime = d->gp.realtime;
-    g_dbg.ep_realtime = d->ep.realtime;
+    bool fresh = !mcpx_apu_vp_frame_mid(d);
+
+    if (fresh) {
+        mcpx_apu_update_dsp_preference(d);
+        mcpx_debug_begin_frame();
+        g_dbg.gp_realtime = d->gp.realtime;
+        g_dbg.ep_realtime = d->ep.realtime;
+    }
 
     /* XEMU_APU_PROF=1: per-second APU-thread utilization to
      * stderr (same numbers as the debug UI). Handy for A/B of
@@ -253,7 +309,7 @@ static void se_frame(MCPXAPUState *d)
         start_us = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
     }
     int64_t elapsed_us = start_us - d->frame_count_time_us;
-    if (timed && elapsed_us >= 1000000) {
+    if (fresh && timed && elapsed_us >= 1000000) {
         /* A rudimentary calculation to determine approximately how taxed the APU
          * thread is, by measuring how much time we spend building frames.
          * =1: thread is not sleeping and likely falling behind realtime
@@ -272,22 +328,31 @@ static void se_frame(MCPXAPUState *d)
         d->frame_count = 0;
         d->frame_work_acc_us = 0;
     }
-    d->frame_count++;
+    if (fresh) {
+        d->frame_count++;
+    }
 
-    /* Buffer for all mixbins for this frame */
-    float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME] = { 0 };
+    bool done = mcpx_apu_vp_walk(d) &&
+                !(d->det.enabled && mcpx_apu_vp_dispatch_would_block(d));
+    if (done) {
+        /* Buffer for all mixbins for this frame */
+        float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME] = { 0 };
 
-    mcpx_apu_vp_frame(d, mixbins);
-    mcpx_apu_dsp_frame(d, mixbins);
-    mcpx_apu_monitor_frame(d);
+        mcpx_apu_vp_frame(d, mixbins);
+        mcpx_apu_dsp_frame(d, mixbins);
+        mcpx_apu_monitor_frame(d);
 
-    d->ep_frame_div++;
+        d->ep_frame_div++;
+    }
     if (timed) {
         d->frame_work_acc_us += qemu_clock_get_us(QEMU_CLOCK_REALTIME) -
                                 start_us;
     }
 
-    mcpx_debug_end_frame();
+    if (done) {
+        mcpx_debug_end_frame();
+    }
+    return done;
 }
 
 /* Frames stop while the guest has the APU off, trapped or halted. */
@@ -311,9 +376,6 @@ static bool apu_frames_gated(MCPXAPUState *d)
  * would wait on a voice the guest has locked, the tick retries shortly
  * (in virtual time) so the guest can unlock it.
  */
-#define APU_DET_PERIOD_NS_NUM 16000000 /* 256 / 48000 s = 16e6 / 3 ns */
-#define APU_DET_PERIOD_NS_DEN 3
-#define APU_DET_RETRY_NS 20000
 
 static int64_t apu_det_next(int64_t now)
 {
@@ -342,29 +404,33 @@ static void mcpx_apu_det_tick(void *opaque)
     d->det.in_burst = true;
     while (d->det.in_burst) {
         bool gated = apu_frames_gated(d);
-        if (gated) {
+        if (gated && mcpx_apu_vp_trap_overdue_det(d, now)) {
             d->set_irq = true;
         }
-        if (d->set_irq) {
+        if (qatomic_xchg(&d->set_irq, false)) {
             update_irq(d);
-            d->set_irq = false;
         }
         if (gated) {
             d->det.in_burst = false;
             break;
         }
-        if (mcpx_apu_vp_frame_would_block(d)) {
+        if (!mcpx_apu_vp_frame_mid(d) && mcpx_apu_vp_frame_would_block(d)) {
             next = now + APU_DET_RETRY_NS;
             break;
         }
-        se_frame(d);
+        if (!se_frame(d)) {
+            if (apu_frames_gated(d)) {
+                continue; /* stopped at an idle voice: its trap ends the burst */
+            }
+            next = now + APU_DET_RETRY_NS; /* a queued voice is locked */
+            break;
+        }
         if (d->ep_frame_div % 8 == 0) {
             d->det.in_burst = false;
         }
     }
-    if (d->set_irq) {
+    if (qatomic_xchg(&d->set_irq, false)) {
         update_irq(d);
-        d->set_irq = false;
     }
     qemu_mutex_unlock(&d->lock);
     xbox_host_fp_leave(&guest_fp);
@@ -403,6 +469,9 @@ static void *mcpx_apu_frame_thread(void *arg)
     }
 #endif
 
+    /* throttle() paced the frame that comes next (it may wait a pass) */
+    bool paced = false;
+
     qemu_mutex_lock(&d->lock);
     while (!qatomic_read(&d->exiting)) {
         /* Deterministic mode: frames run in mcpx_apu_det_tick. */
@@ -414,17 +483,23 @@ static void *mcpx_apu_frame_thread(void *arg)
             continue;
         }
 
-        if (apu_frames_gated(d)) {
+        if (apu_frames_gated(d) &&
+            mcpx_apu_vp_trap_overdue(d,
+                                     qemu_clock_get_ns(QEMU_CLOCK_REALTIME))) {
             d->set_irq = true;
         }
 
-        if (d->set_irq) {
+        /*
+         * Taken before update_irq: a set_irq raised while this thread
+         * waits for the BQL (a VOICE_OFF notifier from vp_write) is not
+         * lost to a clear after it.
+         */
+        if (qatomic_xchg(&d->set_irq, false)) {
             qemu_mutex_unlock(&d->lock);
             bql_lock();
             update_irq(d);
             bql_unlock();
             qemu_mutex_lock(&d->lock);
-            d->set_irq = false;
         }
 
         if (apu_frames_gated(d)) {
@@ -432,8 +507,20 @@ static void *mcpx_apu_frame_thread(void *arg)
             continue;
         }
 
-        throttle(d);
+        /* Pace whole frames: one stopped at an idle voice goes on at once */
+        if (!mcpx_apu_vp_frame_mid(d) && !paced) {
+            throttle(d);
+            paced = true;
+            /*
+             * Its waits drop d->lock: start no frame into a pause, or into
+             * an FE the guest has just trapped or halted.
+             */
+            if (qatomic_read(&d->pause_requested) || apu_frames_gated(d)) {
+                continue;
+            }
+        }
         se_frame(d);
+        paced = false;
     }
     qemu_mutex_unlock(&d->lock);
 
@@ -457,8 +544,12 @@ static void mcpx_apu_wait_for_idle(MCPXAPUState *d)
 
 static void mcpx_apu_resume(MCPXAPUState *d)
 {
-    /* A lock held across the pause is timed afresh (voice_work_dispatch) */
+    /*
+     * A lock held across the pause is timed afresh (voice_work_dispatch),
+     * as is a trap (mcpx_apu_vp_trap_overdue)
+     */
     memset(d->vp.lock_since_ns, 0, sizeof(d->vp.lock_since_ns));
+    d->vp.walk.trapped_since_ns = 0;
     qatomic_set(&d->pause_requested, false);
     qemu_cond_signal(&d->cond);
 }
@@ -579,6 +670,31 @@ static int mcpx_apu_pre_load(void *opaque)
     return 0;
 }
 
+/*
+ * The IRQ line follows ISTS at the next frame-thread pass or tick: a
+ * normal-mode save leaves set_irq out, and one made between a trap and that
+ * pass would load with the trap's FETINTSTS never raised. A save from a
+ * build that derived FETINTSTS from FECTL can hold the FE trapped with the
+ * status already acked (no walk of ours stopped there): it is raised again,
+ * so the guest's handler gets the trap from FEDECMETH/FEDECPARAM. A
+ * normal-mode save cut inside the handler, between its ack and its un-trap,
+ * looks the same and loads into a second pass over that trap (DirectSound
+ * passes over a voice it has already taken off its list).
+ */
+static int mcpx_apu_post_load(void *opaque, int version_id)
+{
+    MCPXAPUState *d = opaque;
+
+    if ((qatomic_read(&d->regs[NV_PAPU_FECTL]) & NV_PAPU_FECTL_FEMETHMODE) ==
+            NV_PAPU_FECTL_FEMETHMODE_TRAPPED &&
+        !mcpx_apu_vp_frame_mid(d) &&
+        !(qatomic_read(&d->regs[NV_PAPU_ISTS]) & NV_PAPU_ISTS_FETINTSTS)) {
+        qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_FETINTSTS);
+    }
+    d->set_irq = true;
+    return 0;
+}
+
 static void mcpx_apu_realize(PCIDevice *dev, Error **errp)
 {
     MCPXAPUState *d = MCPX_APU_DEVICE(dev);
@@ -593,11 +709,11 @@ static void mcpx_apu_realize(PCIDevice *dev, Error **errp)
     memory_region_add_subregion(&d->mmio, 0x20000, &d->vp.mmio);
     /*
      * BQL-independent by audit (third region after PFB/USER;
-     * XEMU_MMIO_PROF measured ~940k ops/70 s here): vp_read returns
-     * constants only; vp_write runs entirely under d->lock, and IRQ
-     * raising is already deferred — fe_method only sets d->set_irq
-     * under d->lock, and the APU thread takes the BQL itself before
-     * update_irq (se_frame). The main/gp/ep regions keep the BQL
+     * XEMU_MMIO_PROF measured ~940k ops/70 s here): vp_read reads only
+     * the FE FIFO's count, atomically; vp_write runs entirely under
+     * d->lock, and IRQ raising is already deferred — fe_method only sets
+     * d->set_irq under d->lock, and the APU thread takes the BQL itself
+     * before update_irq (se_frame). The main/gp/ep regions keep the BQL
      * (direct update_irq calls).
      */
     memory_region_enable_lockless_io(&d->vp.mmio);
@@ -843,6 +959,7 @@ static const VMStateDescription vmstate_mcpx_apu = {
     .version_id = 1,
     .minimum_version_id = 1,
     .pre_load = mcpx_apu_pre_load,
+    .post_load = mcpx_apu_post_load,
     .fields = (VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, MCPXAPUState),
         VMSTATE_STRUCT_POINTER(gp.dsp, MCPXAPUState, vmstate_vp_dsp_state,
@@ -865,6 +982,8 @@ static const VMStateDescription vmstate_mcpx_apu = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_mcpx_apu_history,
+        &vmstate_vp_fe_fifo,
+        &vmstate_vp_walk,
         NULL
     },
 };
