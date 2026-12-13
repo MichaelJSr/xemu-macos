@@ -3002,9 +3002,13 @@ bool mcpx_apu_vp_walk(MCPXAPUState *d)
             /*
              * DirectSound sets NVL = TVL when it removes the buffer after
              * the voice and nothing follows it: the end of the list, not a
-             * second pass over it.
+             * second pass over it. Only a guest write means that: an NVL
+             * left as the walk set it is the voice's link, which is TVL
+             * itself when a handler took the voice off the head of its list
+             * without moving CVL (Azurik's moves it; one working from a
+             * CVL it read before the trap would not).
              */
-            if (cvl == w->voice &&
+            if (cvl == w->voice && cur != w->nvl &&
                 cur == (qatomic_read(&d->regs[voice_list_regs[w->list].top]) &
                         0xFFFF)) {
                 cur = 0xFFFF;
@@ -3085,6 +3089,7 @@ bool mcpx_apu_vp_walk(MCPXAPUState *d)
                 if (qatomic_read(&d->regs[NV_PAPU_FETFORCE1]) &
                     NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE) {
                     w->voice = v;
+                    w->nvl = link;
                     w->trapped = mcpx_apu_vp_fe_runs(d);
                     if (w->trapped) {
                         w->steps++;
@@ -3305,6 +3310,7 @@ const VMStateDescription vmstate_vp_walk = {
         VMSTATE_INT32(vp.walk.list, MCPXAPUState),
         VMSTATE_INT32(vp.walk.steps, MCPXAPUState),
         VMSTATE_UINT32(vp.walk.voice, MCPXAPUState),
+        VMSTATE_UINT32(vp.walk.nvl, MCPXAPUState),
         VMSTATE_UINT64_ARRAY(vp.walk.visited, MCPXAPUState, 4),
         VMSTATE_INT64(vp.walk.trap_vns, MCPXAPUState),
         VMSTATE_INT32(vp.voice_work_dispatch.queue_len, MCPXAPUState),

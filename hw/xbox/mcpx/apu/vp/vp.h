@@ -128,6 +128,7 @@ typedef struct MCPXAPUVPWalk {
     int32_t list;       /* the list being walked, 0-2 */
     int32_t steps;      /* voices visited in that list */
     uint32_t voice;     /* where it stopped (0xFFFF: not stopped) */
+    uint32_t nvl;       /* the NVL it set there (the voice's link) */
     uint64_t visited[4]; /* voices this frame's walk has been at */
     /* Realtime: host ns the FE was first seen trapped, 0 none (host state) */
     int64_t trapped_since_ns;
