@@ -16,17 +16,17 @@ as the 2026-10-18 comparison point.
   `null`, frames via QMP `screendump`). Recipes and the change-type map
   are in the `xemu-operate` skill (Test).
 - Per change, about 1 min. Before editing, snapshot the base:
-  `scripts/refresh-clone.sh /tmp/b.app build/qemu-system-i386`. Then:
+  `scripts/refresh-clone.sh $TMPDIR/b.app build/qemu-system-i386`. Then:
   - every change: a clean compile. Docs, skills and CI stop there; a
     script gets its selftest or one run;
   - hw/xbox, libfatx and eeprom: the meson xbox suite;
   - anything outside `ui/xui`, docs, `scripts`, `.github` and the
     skills: `scripts/bench-det.py --check goldens,d98
-    new=build/qemu-system-i386` (~15-20 s) on every step of a batch,
+    new=build/qemu-system-i386` (~10 s) on every step of a batch,
     plus the refuter arm that xemu-internals names for an invariant the
     change touches;
   - renderer and shader generators: also the offscreen cold boot and
-    heavy-f1 f300 against `/tmp/b.app`, judged by pixel-diff counts;
+    heavy-f1 f300 against `$TMPDIR/b.app`, judged by pixel-diff counts;
   - paths only normal mode runs: one muted windowed run. PFIFO
     threading or locking is risky: it adds the debug-build normal-mode
     runs.
@@ -51,8 +51,52 @@ as the 2026-10-18 comparison point.
   deterministic goldens can't verify. No other legacy-path or opt-out
   hatches (owner decision 2026-10-15).
 
+## Agents and workflows
+
+The owner's standing request (2026-12-24): use a workflow for a task that
+suits one, without asking, while ultracode stays off. That is the opt-in
+the Workflow tool asks for. Pick the tier before a task's first tool call;
+when in doubt, the lower one.
+
+1. **Do it yourself:** anything of about 10 tool calls or fewer, a change
+   in one subsystem, gates, benches, merges, releases, triage of one bug,
+   and docs, memory, settings and handoff notes.
+2. **One agent:** one side job that would flood this context (a census, a
+   long log, a big diff to digest) or can run beside the main work.
+3. **A workflow:** three or more independent pieces that each need tools:
+   parallel implementation lanes, a repo-wide audit or sweep, rival
+   hypotheses that each need their own build. Usually 3-8 agents; above
+   10, propose it in one sentence and ask.
+
+Text-only fan-out (reviews, classification, per-commit triage) goes to
+API credits, not agents.
+
+- Every spawn, `agent()` calls in workflows included (`agentType`), is an
+  `xemu-scout` (Sonnet, read-only: find, count, digest) or an
+  `xemu-worker` (Opus: edit, build, measure). They get no skills, MCP
+  servers or CLAUDE.md, so they start at ~6k tokens; general-purpose and
+  untyped workflow agents carry all of it (~18k).
+- The brief carries what they lack: the goal, the files, what is ruled
+  out, the one or two `.claude/skills/xemu-internals/<topic>.md` to read,
+  and for a lane the base sha. Never "load the skill" or "read CLAUDE.md".
+- Lanes that edit code use worktree isolation, run
+  `scripts/lane-setup.sh` first, and gate and commit their own work. This
+  session snapshots the base before merging, merges, re-runs the gate
+  once and does the offscreen, windowed and debug-build rows. At most 4
+  lanes build at a time.
+- No reviewer or verifier phase by default: the gate and a credits review
+  of the merged commits (`diff: "<base sha>..HEAD"`, read before any push)
+  cover it. Scripts catch a failed `agent()` call and carry on; results
+  are short, with long evidence in a file.
+- Launch a workflow in the turn of the request it serves: its agents are
+  shown the latest user message and follow it over their brief.
+- Keep this context small too: grep a skill's topic file before reading
+  it, and send builds and long output to a log, printing the tail.
+
 ## Hard rules
 
+- Scratch and clones go in `$TMPDIR`, never `/tmp`: it is on another
+  volume, where every HDD or disc clone is a 2-3 GB copy.
 - Never touch the personal setup (`~/Documents/Xemu`,
   `~/Library/Application Support/xemu`) or the `../fixtures` baselines.
   Never launch `dist/xemu.app` itself for tests; launch a clone.
@@ -84,9 +128,9 @@ as the 2026-10-18 comparison point.
   Standing uses:
   - every code commit the goldens row covers: a review of the working
     diff (`diff: "HEAD"`) with `role_file:
-    .claude/credits/xemu-reviewer.md`, attaching
-    `.claude/skills/xemu-internals/SKILL.md` and the code around the
-    change; read it before committing;
+    .claude/credits/xemu-reviewer.md`, attaching the
+    `.claude/skills/xemu-internals/` files for the subsystems it touches
+    and the code around the change; read it before committing;
   - triage: a premise check of the leading hypothesis, with the log and
     the code, before the first experiment;
   - a merge diff (upstream or community) against the invariants, and
@@ -108,4 +152,5 @@ as the 2026-10-18 comparison point.
 ## Skills (load on demand)
 
 `xemu-operate` (build, run, test, ship), `xemu-internals` (invariants,
-triage), `xemu-history` (dead ends, open work).
+triage), `xemu-history` (dead ends, open work). Each `SKILL.md` is an
+index or the common path; the topic files next to it hold the rest.

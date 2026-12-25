@@ -5,7 +5,7 @@ Most of `docs/` is upstream QEMU's Sphinx tree (`*.rst`, `*.txt`,
 so upstream merges stay clean. The fork's own docs are the Markdown
 files below. Agent operating knowledge lives in the skills under
 [`.claude/skills/`](../.claude/skills/) (xemu-operate, xemu-internals,
-xemu-history).
+xemu-history), and the subagents in [`.claude/agents/`](../.claude/agents/).
 
 ## User docs
 

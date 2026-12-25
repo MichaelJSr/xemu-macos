@@ -57,7 +57,7 @@ About 15 min of local time on the release commit, before the tag:
 2. Download the push run's universal zip (`gh run download <id> --repo
    MichaelJSr/xemu-macos -n xemu-macos-universal-release`) and the
    previous release's (`gh release download vA.B.C --repo
-   MichaelJSr/xemu-macos --pattern '*macos*'`), unzip each under `/tmp`
+   MichaelJSr/xemu-macos --pattern '*macos*'`), unzip each under `$TMPDIR`
    (RC.app and PREV.app below are their `xemu.app`) and run everything
    on those: PGO and codegen can move hashes, so both sides are CI
    builds. One driver at a time, never beside other bench lanes; quote
@@ -89,8 +89,9 @@ About 15 min of local time on the release commit, before the tag:
    kk=RC.app:XEMU_VK_DRIVER=kosmickrisp`, all five hashes equal.
 9. Started with step 1, on API credits: a review of the release's whole
    diff, `credits_review` with `diff: "vA.B.C..HEAD"`, `role_file:
-   .claude/credits/xemu-reviewer.md` and the xemu-internals skill
-   attached (a big merge: one call per subsystem). Check each finding
+   .claude/credits/xemu-reviewer.md` and the `xemu-internals` files of
+   the subsystems it touches attached (a big merge: one call per
+   subsystem). Check each finding
    against the code before the tag; a real one goes back through the
    per-change tier.
 
