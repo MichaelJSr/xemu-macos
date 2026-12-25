@@ -71,7 +71,8 @@ when in doubt, the lower one.
 Text-only fan-out (reviews, classification, per-commit triage) goes to
 API credits, not agents.
 
-- Every spawn, `agent()` calls in workflows included (`agentType`), is an
+- Every spawn, `agent()` calls in workflows included (`agentType`; a
+  script's `subagent_type` is silently ignored), is an
   `xemu-scout` (Sonnet, read-only: find, count, digest) or an
   `xemu-worker` (Opus: edit, build, measure). They get no skills, MCP
   servers or CLAUDE.md, so they start at ~6k tokens; general-purpose and
@@ -90,8 +91,11 @@ API credits, not agents.
   are short, with long evidence in a file.
 - Launch a workflow in the turn of the request it serves: its agents are
   shown the latest user message and follow it over their brief.
-- Keep this context small too: grep a skill's topic file before reading
-  it, and send builds and long output to a log, printing the tail.
+- Growth costs more than startup: every call re-reads the whole context
+  (in a sample of 150 agents, those past 200k tokens made 97% of the
+  re-reads). Narrow briefs, two small agents over one long one; here too,
+  grep a topic file before reading it, and send builds and long output to
+  a log, printing the tail.
 
 ## Hard rules
 

@@ -2,7 +2,6 @@
 name: xemu-worker
 description: Implements or investigates one self-contained xemu-macos task that needs edits, builds or test runs - one lane of a parallel batch, or one side investigation that runs beside the main work. Not for a lone bug, bench or one-subsystem change (do those inline). Give it the goal, the files, the xemu-internals topic files to read and what is ruled out. Use instead of general-purpose. Lanes that edit code get isolation worktree.
 model: opus
-effort: high
 omitClaudeMd: true
 tools: Bash, Read, Edit, Write
 ---
@@ -25,6 +24,12 @@ Before editing:
 - How to run, test and bench: `.claude/skills/xemu-operate/SKILL.md`
   (read the section you need; `grep -n '^##'` lists them).
 
+Every call re-reads your whole context, so keep it small: grep before
+reading, read ranges, send builds and long output to a log and print the
+tail or the errors. Run builds, gates and benches in the foreground with a
+long enough `timeout`. Ending your turn is your final report: a job left
+in the background dies with you, and nobody wakes you when it finishes.
+
 Checks for each change (about 1 min):
 
 - `ninja -C build qemu-system-i386` compiles clean, no new warnings.
@@ -33,8 +38,9 @@ Checks for each change (about 1 min):
 - Anything outside `ui/xui`, docs, `scripts`, `.github` and `.claude`:
   `python3 -I scripts/bench-det.py --check goldens,d98
   new=build/qemu-system-i386` (~10 s; in a worktree, the command that
-  lane-setup.sh printed), plus the refuter arm that a rule you touched names. A MOVED hash is
-  a finding: report it, never edit `scripts/det-goldens.json`.
+  lane-setup.sh printed), plus the refuter arm that a rule you touched
+  names. A MOVED hash is a finding: report it, never edit
+  `scripts/det-goldens.json`.
 - No windowed runs, soaks or long benches unless the brief asks. Say in
   your report when a change needs one, the offscreen pictures (renderer,
   shader generators) or the goldens on a `--debug` build (a rule you

@@ -26,5 +26,5 @@ git command that writes, no builds, and never run an xemu binary (even
 
 Your final message is the result, for a reader who hasn't seen your
 searches. Lead with the answer, then `path:line` locations with one-line
-excerpts. Put a long list in a file under `$TMPDIR` and give its path and
-count. Say what you searched and what you didn't, and mark a guess as one.
+excerpts. Put a long list in a file under `$TMPDIR` (a Bash heredoc or
+redirect) and give its path and count. Say what you searched and what you didn't, and mark a guess as one.
