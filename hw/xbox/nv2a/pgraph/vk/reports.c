@@ -467,9 +467,12 @@ void pgraph_vk_get_report(NV2AState *d, uint32_t parameter)
     report->parameter = parameter;
     report->query_count = r->num_queries_in_flight;
     report->det_tracked = false;
-    if (icount_enabled() && !r->null_ram) {
+    if (!r->null_ram) {
+        /* Now: the report's DMA context may change before its delivery. */
         report->ram_addr = pgraph_report_vram_offset(d, parameter);
-        det_report_track(d, report);
+        if (icount_enabled()) {
+            det_report_track(d, report);
+        }
     }
     QSIMPLEQ_INSERT_TAIL(&r->report_queue, report, entry);
 
@@ -523,8 +526,8 @@ static void write_reports_from_queue(NV2AState *d, QueryReportQueue *queue,
                 det_report_untrack(r, report);
             }
         } else if (!r->det_reports.discard) {
-            pgraph_write_zpass_pixel_cnt_report(d, report->parameter,
-                                                guest_pixels);
+            pgraph_write_zpass_pixel_cnt_report_at(d, report->ram_addr,
+                                                   guest_pixels);
         }
 
         QSIMPLEQ_REMOVE_HEAD(queue, entry);

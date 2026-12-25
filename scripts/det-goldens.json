@@ -1,5 +1,5 @@
 {
-  "_doc": "Deterministic golden RAM hashes (sha256[:16]) that bench-det --check asserts, by the binary's host arch and the config's mem_limit. Each run is a fresh process. Arms on any other key, or with a refuter in their env, are checked for agreement only. Last moved 2026-12-12: the APU front-end trap rework (mcpx/apu).",
+  "_doc": "Deterministic golden RAM hashes (sha256[:16]) that bench-det --check asserts, by the binary's host arch and the config's mem_limit. Each run is a fresh process. Arms on any other key, or with a refuter in their env, are checked for agreement only. Last moved 2026-12-24, cold-boot only: the Conexant encoder's field counter ticks at every vblank (upstream fdffc507c7), and the boot reads it. Before that, all of them on 2026-12-12: the APU front-end trap rework (mcpx/apu).",
   "runs": {
     "heavy-f1": {"tag": "azurik-heavy-f1", "frames": 1200, "hash_at": "300,1200", "input": []},
     "stream-e2": {"tag": "azurik-stream-e2", "frames": 600, "hash_at": "", "input": ["axis ly 1.0"]},
@@ -9,7 +9,7 @@
     "128": {
       "heavy-f1": {"f300": "41a9bfa49a95f636", "f1200": "017f4e7280236b44"},
       "stream-e2": {"f600": "71d97700f7f7b820"},
-      "cold-boot": {"f900": "3a71595f064229e5", "f1800": "8bc05abce88e69e3"}
+      "cold-boot": {"f900": "a2e5408c9877cb4a", "f1800": "6a6ad4882837feef"}
     }
   },
   "d98": {

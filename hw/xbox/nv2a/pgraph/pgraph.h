@@ -135,6 +135,8 @@ typedef struct PGRAPHRenderer {
         void (*report_guard)(NV2AState *d, hwaddr addr, hwaddr len);
         /* ...the same for a direct RAM reader on the vCPU thread (opt.) */
         void (*report_sync_read)(NV2AState *d, hwaddr addr, hwaddr len);
+        /* deliver the reports issued before a semaphore release (opt.) */
+        void (*flush_pending_reports)(NV2AState *d);
         void (*surface_flush)(NV2AState *d);
         void (*surface_update)(NV2AState *d, bool upload, bool color_write, bool zeta_write);
         void (*set_surface_scale_factor)(NV2AState *d, float scale);

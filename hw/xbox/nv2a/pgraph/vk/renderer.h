@@ -673,6 +673,7 @@ typedef struct PGRAPHVkState {
     bool driver_is_moltenvk;
     /* "<driverName>, <driverInfo>": "MoltenVK, 1.4.3" (the - Driver: line) */
     char driver_desc[VK_MAX_DRIVER_NAME_SIZE + VK_MAX_DRIVER_INFO_SIZE + 2];
+    uint32_t max_1d_compute_group_size;
     VkDevice device;
     VmaAllocator allocator;
     uint32_t allocator_last_submit_index;

@@ -1634,6 +1634,11 @@ DEF_METHOD(NV097, SET_CONTEXT_DMA_SEMAPHORE)
 
 DEF_METHOD(NV097, SET_CONTEXT_DMA_REPORT)
 {
+    /*
+     * Not upstream's flush_pending_reports: Vulkan reports carry the address
+     * they had at GET_REPORT, so a late one still lands in the right place,
+     * and the GL and null renderers deliver theirs in this call.
+     */
     d->pgraph.renderer->ops.process_pending_reports(d);
 
     pg->dma_report = parameter;
@@ -3637,6 +3642,16 @@ DEF_METHOD(NV097, SET_SEMAPHORE_OFFSET)
 DEF_METHOD(NV097, BACK_END_WRITE_SEMAPHORE_RELEASE)
 {
     d->pgraph.renderer->ops.surface_update(d, false, true, true);
+
+    /*
+     * Vulkan has no flush: Azurik releases a semaphore after each visibility
+     * test, and a finish + drain here made 23-26 GPU syncs a flip (31 fps
+     * instead of 60).
+     * Its reports ride the next submission (process_pending_reports).
+     */
+    if (d->pgraph.renderer->ops.flush_pending_reports) {
+        d->pgraph.renderer->ops.flush_pending_reports(d);
+    }
 
     //qemu_mutex_unlock(&d->pgraph.lock);
     //bql_lock();
