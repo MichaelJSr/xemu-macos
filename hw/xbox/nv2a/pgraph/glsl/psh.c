@@ -1239,12 +1239,16 @@ static MString* psh_convert(struct PixelShader *ps)
          * and triMZ cannot be correctly computed per-triangle. Fall back to
          * hardware-interpolated depth from gl_FragCoord.z, scaled to the
          * depth range expected by the Xbox NV2A pipeline.
-         * Use dFdx/dFdy to approximate the depth slope that triMZ provides.
+         * Use dFdx/dFdy to approximate the depth slope that triMZ provides:
+         * per guest pixel, so the framebuffer's gradient times surfaceScale.
+         * Without it a scale of N left 1/N of the polygon offset's slope part.
          */
         mstring_append(clip,
                        "float zvalue = gl_FragCoord.z * clipRange.y;\n"
-                       "float hw_dzdx = dFdx(gl_FragCoord.z) * clipRange.y;\n"
-                       "float hw_dzdy = dFdy(gl_FragCoord.z) * clipRange.y;\n"
+                       "vec2 hw_dz = vec2(dFdx(gl_FragCoord.z), dFdy(gl_FragCoord.z))"
+                       " * surfaceScale;\n"
+                       "float hw_dzdx = hw_dz.x * clipRange.y;\n"
+                       "float hw_dzdy = hw_dz.y * clipRange.y;\n"
                        "float hw_maxSlope = max(abs(hw_dzdx), abs(hw_dzdy));\n"
                        "zvalue += depthOffset;\n"
                        "zvalue += depthFactor * hw_maxSlope;\n");
