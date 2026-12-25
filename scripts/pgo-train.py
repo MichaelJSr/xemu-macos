@@ -37,7 +37,7 @@ DET = [('azurik-heavy-f1', 3000, []), ('azurik-stream-e2', 1200, ['axis ly 1.0']
 
 
 def windowed(app, tag, secs, walk, extra):
-    d = tempfile.mkdtemp(prefix='xpgo.', dir='/tmp')
+    d = tempfile.mkdtemp(prefix='xpgo.')
     try:
         toml, pads, fifo, sock, log = bd.scratch(d)
         cmd = [os.path.join(app, 'Contents/MacOS/xemu'), '-config_path', toml,

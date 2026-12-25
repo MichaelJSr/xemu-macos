@@ -22,7 +22,7 @@ embedded in the binary (`= HEAD` when it is the checkout's), its
 sha256[:12], arch, debug or release, and the PGO state where it shows
 (an instrumented binary, or a bare binary's build.ninja).
 
-A run fails, and keeps its log as /tmp/xbd-fail.<pid>.<label>.log,
+A run fails, and keeps its log as $TMPDIR/xbd-fail.<pid>.<label>.log,
 when xemu exits nonzero after quit, or a QMP reply takes over
 30 + FRAMES/20 s (the failure line names the xemu's priority, its CPU
 against runnable seconds and the load). --timeout-scale X multiplies
@@ -82,8 +82,10 @@ session. Judge A/Bs by cycles per frame; instructions per frame (exact
 to ~0.01%) is the mechanism check. Every arm must give the same RAM
 hash unless the change is meant to.
 
-Run dirs are /tmp/xbd.<bench-det pid>.*; each start removes the ones a
+Run dirs are $TMPDIR/xbd.<bench-det pid>.*; each start removes the ones a
 killed bench-det left (owner gone and no live process naming the dir).
+Keep TMPDIR on the fixtures' volume: there the drive and disc are free
+clones, elsewhere every run writes them out in full (2-3 GB each).
 
 Each xemu runs as scripts/xemu_lease.py says: `nice -n 10` (taken out
 of PRIO_DARWIN_BG, named on stderr if PRI 4 stays), the argv marker `-name xemu-fork-auto`, one of
@@ -271,14 +273,23 @@ def harness_config(toml, d, hdd, eeprom, dvd='', sets=()):
                           stdout=subprocess.PIPE, text=True, check=True).stdout.split()
 
 
+_copy_noted = False
+
+
 def scratch(d, cfg=None, dvd='', sets=()):
     """Clone the source config's (default CFG) HDD, EEPROM and config (muted,
     pads stubbed; dvd_path = dvd when given; sets as harness_config's) into
     d."""
+    global _copy_noted
     cfg = cfg or CFG
     for key, name, dst in (('hdd_path', 'xbox_hdd.qcow2', 'hdd.qcow2'),
                            ('eeprom_path', 'eeprom.bin', 'eeprom.bin')):
         src = cfg_path(key, cfg) or os.path.join(os.path.dirname(cfg), name)
+        if not _copy_noted and os.stat(src).st_dev != os.stat(d).st_dev:
+            _copy_noted = True
+            print(f'bench-det: WARNING {d} is on another volume than {src}: every run '
+                  'copies the drive in full; set TMPDIR to a folder on its volume',
+                  file=sys.stderr)
         subprocess.run(['cp', '-c', src, os.path.join(d, dst)], check=True)
     toml = os.path.join(d, 'xemu.toml')
     shutil.copyfile(cfg, toml)
@@ -289,20 +300,20 @@ def scratch(d, cfg=None, dvd='', sets=()):
 
 
 def scratch_dir():
-    """A fresh /tmp/xbd.<our pid>.* run dir, so sweep_scratch can tell its owner."""
-    return tempfile.mkdtemp(prefix=f'xbd.{os.getpid()}.', dir='/tmp')
+    """A fresh $TMPDIR/xbd.<our pid>.* run dir, so sweep_scratch can tell its owner."""
+    return tempfile.mkdtemp(prefix=f'xbd.{os.getpid()}.')
 
 
 def sweep_scratch():
-    """Remove /tmp/xbd.* run dirs a killed bench-det left (each holds HDD and
+    """Remove $TMPDIR/xbd.* run dirs a killed bench-det left (each holds HDD and
     EEPROM clones): those whose owner pid is gone, or, without a pid in the
     name (older bench-det), unchanged for an hour, and in both cases named in
     no live process's arguments (an orphaned xemu still runs on it)."""
     args = subprocess.run(['ps', '-axww', '-o', 'args='], capture_output=True,
                           text=True).stdout
-    gone = []
-    for name in os.listdir('/tmp'):
-        d = os.path.join('/tmp', name)
+    gone, tmp = [], tempfile.gettempdir()
+    for name in os.listdir(tmp):
+        d = os.path.join(tmp, name)
         m = re.fullmatch(r'xbd\.(?:(\d+)\.)?[a-z0-9_]{8}', name)
         try:
             st = os.lstat(d)
@@ -426,7 +437,7 @@ def log_notes(log, cap=12, keys=()):
 
 def keep_log(e, log, label, keys=()):
     """e's message; the log, unless an interrupt killed the run, moves to
-    /tmp/xbd-fail.<pid>.<label>.log, named with its log_notes lines (keys
+    $TMPDIR/xbd-fail.<pid>.<label>.log, named with its log_notes lines (keys
     as there) and, when there are none or xemu exited or hung up, its last
     lines."""
     msg = str(e) or type(e).__name__
@@ -438,7 +449,8 @@ def keep_log(e, log, label, keys=()):
             tail = [x for x in open(log, errors='replace').read().splitlines()
                     if x.strip() and x not in notes][-3:]
             notes += [f'(log tail) {x}' for x in tail]
-    kept = f'/tmp/xbd-fail.{os.getpid()}.{re.sub(r"[^A-Za-z0-9_.-]", "_", label)}.log'
+    kept = os.path.join(tempfile.gettempdir(), f'xbd-fail.{os.getpid()}.'
+                        + re.sub(r'[^A-Za-z0-9_.-]', '_', label) + '.log')
     try:
         shutil.move(log, kept)
     except OSError:

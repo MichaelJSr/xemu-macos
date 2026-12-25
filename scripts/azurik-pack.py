@@ -15,7 +15,7 @@ packs' own JSON, tick reads are judged by the packs' replays.py and
 physics_check.py, and the oracles that exist only in the packs' README
 prose are the tables below. The case's sandbox (HDD and EEPROM clones,
 logs, records, the WAV) goes when it ends; a failed case keeps its xemu
-log as /tmp/xbd-fail.<pid>.<arm>-<case>.log. One cp -c clone of
+log as $TMPDIR/xbd-fail.<pid>.<arm>-<case>.log. One cp -c clone of
 $AZURIK_FX/vanilla.iso per batch is every case's disc. Packs 04 and 10
 get the 232-256 keyboard map they were recorded with, written into each
 run's scratch config (harness-config.py --set).

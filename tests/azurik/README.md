@@ -5,7 +5,7 @@ pack (2026-10-16). `scripts/azurik-pack.py` runs them in one command before a re
 candidate's CI zip:
 
 ```sh
-AZURIK_FX=<the Modkit's D98 fixtures folder> python3 -I scripts/azurik-pack.py rc=/tmp/rc.app
+AZURIK_FX=<the Modkit's D98 fixtures folder> python3 -I scripts/azurik-pack.py rc=$TMPDIR/rc.app
 ```
 
 Outside a release, a change to an interface the Modkit drives (hooks, run-until, the input pipe, checkpoints, the
@@ -68,7 +68,7 @@ driver's case table, which `--list` prints; they also set the case's kill limit.
   oracle.
 
 **Output:** one line per case and arm: OK with its end RAM, MOVED with each oracle that moved and its expected
-value, or FAIL with why; a failed case keeps its xemu log as `/tmp/xbd-fail.<pid>.<arm>-<case>.log`. Then the
+value, or FAIL with why; a failed case keeps its xemu log as `$TMPDIR/xbd-fail.<pid>.<arm>-<case>.log`. Then the
 counts and the load, and exit 0 (all OK), 2 (arms disagree), 4 (an oracle moved) or 1 (a case failed), as
 `bench-det.py --check`.
 
