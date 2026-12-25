@@ -5529,6 +5529,15 @@ static void tcg_reg_alloc_mov_pinned(TCGContext *s, const TCGOp *op,
         break;
     case TEMP_VAL_MEM:
         if (IS_DEAD_ARG(1)) {
+            /*
+             * No slot yet: the temp's definition was removed as unreachable
+             * but this read was kept, since a back-edge still names its
+             * label (REP with a constant ECX of 0). Never executed, but it
+             * must assemble, as in temp_load.
+             */
+            if (!ts->mem_allocated) {
+                temp_allocate_frame(s, ts);
+            }
             tcg_out_ld(s, ots->type, ots->reg, ts->mem_base->reg,
                        ts->mem_offset);
         } else {
@@ -5698,6 +5707,9 @@ static void tcg_reg_alloc_st_f64_slow(TCGContext *s, const TCGOp *op)
         }
         break;
     case TEMP_VAL_MEM:
+        if (!ts->mem_allocated) {
+            temp_allocate_frame(s, ts);
+        }
         e->reg = ts->mem_base->reg;
         e->val = ts->mem_offset;
         break;
